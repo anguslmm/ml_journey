@@ -57,3 +57,6 @@ outputs/
 .vscode/
 .idea/
 .DS_Store
+
+# grokking checkpoints (regenerate with grokking/train.py)
+grokking/run.pt
