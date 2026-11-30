@@ -60,3 +60,4 @@ outputs/
 
 # grokking checkpoints (regenerate with grokking/train.py)
 grokking/run.pt
+grokking/explore.html
