@@ -90,7 +90,7 @@ def main() -> None:
         m = margin(scores, answers)
         loss = F.cross_entropy(scores.double(), answers).item()
         ok = bool((m > 0).all())
-        print(f"{name:<44} right {(m > 0).float().mean().item():>6.1%}   loss {loss:>9.3g}   margin {m.min().item():>7.2f}")
+        print(f"{name:<44} wrong {int((m <= 0).sum()):>5}   loss {loss:>9.3g}   margin {m.min().item():>7.2f}")
         return ok
 
     # Check the hand-written model matches the real one before trusting anything below

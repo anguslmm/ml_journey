@@ -57,8 +57,8 @@ def main() -> None:
         with torch.no_grad():
             logits, _ = model(tokens)
         loss = F.cross_entropy(logits.double(), answers).item()
-        right = (logits.argmax(dim=1) == answers).float().mean().item()
-        print(f"keep top {keep:>3} neurons   loss {loss:>10.4g}   right {right:>6.1%}")
+        wrong = int((logits.argmax(dim=1) != answers).sum())
+        print(f"keep top {keep:>3} neurons   loss {loss:>10.4g}   wrong {wrong:>5} of {len(answers)}")
 
 
 if __name__ == "__main__":

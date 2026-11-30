@@ -5,14 +5,14 @@ Run from the repo root, after train.py has finished:
     uv run grokking/ablate.py
 
 Each experiment edits the embedding table, runs all 12,769 questions through the
-edited model, and reports the loss and how many it gets right. Nothing is
+edited model, and reports the loss and how many it gets wrong. Nothing is
 retrained and run.pt is not changed.
 
 A "wave" here is one cycle's contribution to the embedding table: the part of
 every number's row that goes round N times as the number goes 0..112. Removing a
 wave flattens that ring to a single point and leaves everything else alone.
 
-Guessing at random scores loss 4.73 and gets 0.9% right.
+Guessing at random scores loss 4.73 and gets about 12,656 wrong.
 """
 
 import math
@@ -54,8 +54,8 @@ def main() -> None:
         with torch.no_grad():
             logits, _ = model(tokens)
         loss = F.cross_entropy(logits.double(), answers).item()
-        right = (logits.argmax(dim=1) == answers).float().mean().item()
-        print(f"{name:<46} loss {loss:>10.4g}   right {right:>6.1%}")
+        wrong = int((logits.argmax(dim=1) != answers).sum())
+        print(f"{name:<46} loss {loss:>10.4g}   wrong {wrong:>5} of {len(answers)}")
 
     print(f"rings found: {rings} laps.  control wave: {weakest} laps\n")
     test("untouched model", original)
