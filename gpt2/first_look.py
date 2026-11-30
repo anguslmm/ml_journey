@@ -26,6 +26,9 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 default_prompt = "The Eiffel Tower is located in the city of"
 
+# The full name matters: plain "gpt2" would be mistaken for this folder, which is also called gpt2
+model_name = "openai-community/gpt2"
+
 
 def show(token: str) -> str:
     """Make spaces and newlines visible. Most GPT-2 tokens start with a space."""
@@ -34,8 +37,8 @@ def show(token: str) -> str:
 
 def main() -> None:
     prompt = sys.argv[1] if len(sys.argv) > 1 else default_prompt
-    tokenizer = AutoTokenizer.from_pretrained("gpt2")
-    model = AutoModelForCausalLM.from_pretrained("gpt2")
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    model = AutoModelForCausalLM.from_pretrained(model_name)
     model.eval()
 
     ids = tokenizer(prompt, return_tensors="pt").input_ids  # (1, number of tokens)
