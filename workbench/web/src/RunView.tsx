@@ -54,7 +54,7 @@ export default function RunView({ runId, blocks, onSelectBlock, onRunChanged }: 
   const samples = events.filter((e) => e.kind === "sample");
   const logs = events.filter((e) => e.kind === "log" || e.kind === "stage");
   const lastM = metrics.findLast((m) => m.step > 0);
-  const lastRate = metrics.findLast((m) => m.tokens_per_sec != null);
+  const lastRate = metrics.findLast((m) => m.tokens_per_sec != null || m.images_per_sec != null);
   const running = run.status === "running" || run.status === "queued";
 
   return (
@@ -74,6 +74,7 @@ export default function RunView({ runId, blocks, onSelectBlock, onRunChanged }: 
             <span>Step <b>{lastM.step.toLocaleString()}</b> of {info.steps.toLocaleString()}</span>
             {running && lastRate?.eta_sec != null && <span>About <b>{duration(lastRate.eta_sec)}</b> left</span>}
             {lastRate?.tokens_per_sec != null && <span><b>{human(Math.round(lastRate.tokens_per_sec))}</b> tokens a second</span>}
+            {lastRate?.images_per_sec != null && <span><b>{lastRate.images_per_sec.toFixed(1)}</b> images a second</span>}
             <span>Training <b>{human(info.trainable)}</b> of {human(info.params)} weights</span>
           </div>
         </>
@@ -123,7 +124,13 @@ function Samples({ events }: { events: RunEvent[] }) {
             onChange={(e) => setI(+e.target.value === events.length - 1 ? null : +e.target.value)} />
         )}
       </div>
-      {ev.data.samples.map((s: any, k: number) => (
+      {ev.data.images ? (
+        <div className="thumbs big">
+          {ev.data.images.map((src: string, k: number) => (
+            <figure key={k}><img src={src} alt={ev.data.prompts?.[k] || `Sample ${k + 1}`} />{ev.data.prompts?.[k] && <figcaption>{ev.data.prompts[k]}</figcaption>}</figure>
+          ))}
+        </div>
+      ) : ev.data.samples.map((s: any, k: number) => (
         <div key={k} className="sample">
           <span className="prompt">{s.prompt}</span>
           <span className="output">{s.output}</span>

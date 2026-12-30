@@ -1,5 +1,5 @@
 // The right-hand panel: details and actions for whatever is selected.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api, duration, human, TYPE_LABEL,
   type Backend, type Block, type BlockUse, type Plan, type Run, type Setting, type StepInfo,
@@ -23,7 +23,7 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
   extra?: React.ReactNode;
 }) {
   const [uses, setUses] = useState<BlockUse[]>([]);
-  const [preview, setPreview] = useState<{ rows?: any[]; samples?: any[]; files?: string[] } | null>(null);
+  const [preview, setPreview] = useState<{ rows?: any[]; samples?: any[]; files?: string[]; images?: { file: string; caption?: string }[] } | null>(null);
   const [name, setName] = useState(block.name);
 
   useEffect(() => {
@@ -73,10 +73,26 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
           {preview.rows.map((r, i) => <RowPreview key={i} row={r} />)}
         </section>
       )}
+      {preview?.images && (
+        <section>
+          <h4>First images</h4>
+          <div className="thumbs">
+            {preview.images.map((im, i) => (
+              <figure key={i}><img src={fileUrl(block.id, im.file)} alt={im.caption ?? `Image ${i + 1}`} loading="lazy" />{im.caption && <figcaption>{im.caption}</figcaption>}</figure>
+            ))}
+          </div>
+        </section>
+      )}
       {preview?.samples && (
         <section>
-          <h4>Samples</h4>
-          {preview.samples.map((s, i) => (
+          <h4>{preview.samples[0]?.image ? "Pictures" : "Samples"}</h4>
+          {preview.samples[0]?.image ? (
+            <div className="thumbs big">
+              {preview.samples.map((s, i) => (
+                <figure key={i}><img src={fileUrl(block.id, s.image)} alt={s.prompt || `Picture ${i + 1}`} />{s.prompt && <figcaption>{s.prompt}</figcaption>}</figure>
+              ))}
+            </div>
+          ) : preview.samples.map((s, i) => (
             <div key={i} className="sample"><span className="prompt">{s.prompt}</span><span className="output">{s.output}</span></div>
           ))}
         </section>
@@ -111,6 +127,20 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s
 function blockFacts(b: Block): [string, string][] {
   const a = b.attrs;
   const out: [string, string][] = [];
+  if (b.family === "image") {
+    if (a.params) out.push(["Parameters", human(a.params)]);
+    if (b.type === "dataset") {
+      out.push(["Images", a.rows.toLocaleString()]);
+      out.push(["With captions", a.captioned.toLocaleString()]);
+      out.push(["Typical size", `${a.width} × ${a.height}`]);
+    } else if (a.resolution) out.push(["Picture size", `${a.resolution} × ${a.resolution}`]);
+    if (b.type === "weights") out.push(["Draws from", a.text_to_image ? "a text prompt" : "nothing (no prompt)"]);
+    if (b.type === "architecture") out.push(["Levels", `${a.levels}, starting ${a.width} wide`]);
+    if (a.rank) out.push(["Adapter size", `${a.rank}`]);
+    if (a.base_name) out.push(["Base model", a.base_name]);
+    if (b.source.repo) out.push(["From", b.source.repo]);
+    return out;
+  }
   if (a.params) out.push(["Parameters", human(a.params)]);
   if (a.layers) out.push(["Layers", `${a.layers}`]);
   if (a.width) out.push(["Width", `${a.width}`]);
@@ -125,6 +155,8 @@ function blockFacts(b: Block): [string, string][] {
   if (b.source.filename) out.push(["File", b.source.filename]);
   return out;
 }
+
+const fileUrl = (id: string, path: string) => `/api/blocks/${id}/file?path=${encodeURIComponent(path)}`;
 
 // ---------------- steps ----------------
 
@@ -292,6 +324,8 @@ function SettingField({ s, value, onChange, issues }: { s: Setting; value: any; 
       <textarea id={id} rows={3} value={(value ?? []).join("\n")}
         onChange={(e) => onChange(e.target.value.split("\n"))} />
     );
+  } else if (s.kind === "bool") {
+    control = <label className="check"><input id={id} type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} /> On</label>;
   } else if (s.kind === "text") {
     control = <input id={id} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />;
   } else {
@@ -308,7 +342,7 @@ function SettingField({ s, value, onChange, issues }: { s: Setting; value: any; 
 }
 
 // Lets people type freely ("3e-4", "0.") and only reports numbers that parse.
-function NumberInput({ id, value, integer, onChange }: { id: string; value: number; integer: boolean; onChange: (v: number) => void }) {
+export function NumberInput({ id, value, integer = false, onChange }: { id: string; value: number; integer?: boolean; onChange: (v: number) => void }) {
   const [text, setText] = useState(fmt(value));
   useEffect(() => {
     if (parseFloat(text) !== value) setText(fmt(value));
@@ -358,53 +392,6 @@ function EstimateView({ plan, backend }: { plan: Plan; backend: Backend | null }
 
 // ---------------- making blocks ----------------
 
-export function ArchitecturePanel({ onMade }: { onMade: (b: Block) => void }) {
-  const [a, setA] = useState({ name: "My model", layers: 8, width: 512, heads: 8, context: 512 });
-  const [vocab, setVocab] = useState(8192);
-  const [err, setErr] = useState<string | null>(null);
-  const params = useMemo(() => {
-    const ffn = Math.ceil((a.width * 8) / 3 / 64) * 64;
-    return a.layers * (4 * a.width * a.width + 3 * a.width * ffn + 2 * a.width) + vocab * a.width + a.width;
-  }, [a, vocab]);
-  const set = (k: string, v: any) => setA({ ...a, [k]: v });
-  const presets: [string, Partial<typeof a>][] = [
-    ["Tiny, minutes on a laptop", { layers: 4, width: 256, heads: 4, context: 256 }],
-    ["Small, about 30M", { layers: 8, width: 512, heads: 8, context: 512 }],
-    ["GPT-2 small shape", { layers: 12, width: 768, heads: 12, context: 1024 }],
-  ];
-  return (
-    <div className="panel">
-      <span className="kind">New block</span>
-      <h3>Architecture</h3>
-      <p className="note">A model's shape without any weights. Train it on data to pretrain from scratch. This uses the Llama layout: the most common open design, readable by almost every tool.</p>
-      <div className="uses">
-        {presets.map(([label, p]) => <button key={label} onClick={() => setA({ ...a, ...p })}>{label}</button>)}
-      </div>
-      <div className="field"><label htmlFor="a-name">Name</label><input id="a-name" value={a.name} onChange={(e) => set("name", e.target.value)} /></div>
-      {([
-        ["layers", "Layers", "How many processing steps each token goes through. More layers can learn more complex patterns."],
-        ["width", "Width", "How many numbers represent each token inside the model. The biggest driver of size."],
-        ["heads", "Attention heads", "How many separate ways each layer can look back at earlier tokens. Width must divide evenly by this."],
-        ["context", "Context length", "The most tokens it can look at once."],
-      ] as const).map(([k, label, help]) => (
-        <div className="field" key={k}>
-          <label htmlFor={`a-${k}`}>{label}</label>
-          <NumberInput id={`a-${k}`} value={a[k]} integer onChange={(v) => set(k, v)} />
-          <small className="help">{help}</small>
-        </div>
-      ))}
-      <div className="field">
-        <label htmlFor="a-vocab">Tokenizer size, for the estimate</label>
-        <NumberInput id="a-vocab" value={vocab} integer onChange={setVocab} />
-        <small className="help">The real number comes from the tokenizer you train with.</small>
-      </div>
-      <p className="say">About <b>{human(params)}</b> parameters.{a.width % a.heads ? " Width doesn't divide evenly by the heads." : ""}</p>
-      {err && <div className="issue error">{err}</div>}
-      <button className="primary" onClick={() => api.newArchitecture(a).then(onMade).catch((e) => setErr(e.message))}>Make architecture</button>
-    </div>
-  );
-}
-
 export function UploadPanel({ onMade }: { onMade: (b: Block) => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
@@ -414,10 +401,10 @@ export function UploadPanel({ onMade }: { onMade: (b: Block) => void }) {
     <div className="panel">
       <span className="kind">New block</span>
       <h3>Upload data</h3>
-      <p className="note">Plain text (.txt, .md) becomes one example per paragraph. JSON Lines, JSON and CSV are read by their columns: text, conversations (messages), or prompt and response pairs are all recognised.</p>
+      <p className="note">Plain text (.txt, .md) becomes one example per paragraph. JSON Lines, JSON and CSV are read by their columns: text, conversations (messages), or prompt and response pairs are all recognised. A .zip of images becomes an image dataset; captions come from a .txt file beside each image, or a metadata.jsonl or captions.csv listing file names and captions.</p>
       <div className="field">
         <label htmlFor="u-file">File</label>
-        <input id="u-file" type="file" accept=".txt,.md,.jsonl,.json,.csv"
+        <input id="u-file" type="file" accept=".txt,.md,.jsonl,.json,.csv,.zip"
           onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); if (f && !name) setName(f.name.replace(/\.[^.]+$/, "")); }} />
       </div>
       <div className="field"><label htmlFor="u-name">Name</label><input id="u-name" value={name} onChange={(e) => setName(e.target.value)} /></div>

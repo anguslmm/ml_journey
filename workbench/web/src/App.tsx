@@ -8,7 +8,8 @@ import {
   api, TYPE_LABEL,
   type Backend, type Block, type BlockUse, type Graph, type GraphNode, type Run, type StepInfo,
 } from "./api";
-import { ArchitecturePanel, BlockPanel, StepPanel, UploadPanel } from "./Inspector";
+import Designer from "./Designer";
+import { BlockPanel, StepPanel, UploadPanel } from "./Inspector";
 import { GraderPanel } from "./Panels";
 import InspectView from "./Inspect";
 import { statusLabel } from "./RunView";
@@ -343,7 +344,7 @@ function Workbench() {
   if (sel?.kind === "compute") {
     inspector = <ComputePanel backends={backends} onChanged={refreshBackends} />;
   } else if (sel?.kind === "new" && sel.what === "architecture") {
-    inspector = <ArchitecturePanel onMade={(b) => { refreshBlocks(); addBlockNode(b.id); setSel({ kind: "block", blockId: b.id }); }} />;
+    inspector = <Designer onMade={(b) => { refreshBlocks(); addBlockNode(b.id); setSel({ kind: "block", blockId: b.id }); }} />;
   } else if (sel?.kind === "new" && sel.what === "grader") {
     inspector = <GraderPanel example={graderExample} onMade={(b) => { refreshBlocks(); addBlockNode(b.id); setSel({ kind: "block", blockId: b.id }); }} />;
   } else if (sel?.kind === "new" && sel.what === "upload") {

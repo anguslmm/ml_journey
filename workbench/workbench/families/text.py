@@ -29,17 +29,21 @@ def arch_config(attrs: dict[str, Any], vocab_size: int, special: dict[str, int] 
 
     width = int(attrs["width"])
     heads = int(attrs["heads"])
+    kv = int(attrs.get("kv_heads") or heads)
     if width % heads:
         raise ValueError("Width must divide evenly by the number of attention heads.")
+    if heads % kv:
+        raise ValueError("Attention heads must divide evenly by the key-value heads.")
     return LlamaConfig(
         vocab_size=vocab_size,
         hidden_size=width,
         intermediate_size=int(attrs.get("ffn") or default_ffn(width)),
         num_hidden_layers=int(attrs["layers"]),
         num_attention_heads=heads,
-        num_key_value_heads=heads,
+        num_key_value_heads=kv,
         max_position_embeddings=int(attrs["context"]),
-        tie_word_embeddings=True,
+        tie_word_embeddings=bool(attrs.get("tied", True)),
+        rope_theta=float(attrs.get("rope_theta") or 10000.0),
         **(special or {}),
     )
 
@@ -54,6 +58,23 @@ def count_params(layers: int, width: int, vocab: int, ffn: int | None = None, ti
     per_layer = 4 * width * width + 3 * width * ffn + 2 * width
     embed = vocab * width * (1 if tied else 2)
     return layers * per_layer + embed + width
+
+
+def shape_breakdown(a: dict[str, Any], vocab: int = 8192) -> dict[str, Any]:
+    """Where a Llama-style model's parameters go, part by part."""
+    d, L, heads = int(a["width"]), int(a["layers"]), int(a["heads"])
+    kv = int(a.get("kv_heads") or heads)
+    f = int(a.get("ffn") or default_ffn(d))
+    head_dim = d // heads
+    attn = d * d + 2 * d * kv * head_dim + d * d  # query, key, value, output
+    mlp = 3 * d * f  # gate, up, down
+    norms = 2 * d
+    embed = vocab * d
+    tied = a.get("tied", True)
+    parts = {"embedding": embed, "attention": attn * L, "feed_forward": mlp * L, "norms": norms * L + d,
+             "output": 0 if tied else embed}
+    return {"params": sum(parts.values()), "parts": parts, "per_layer": attn + mlp + norms, "head_dim": head_dim,
+            "ffn": f, "vocab": vocab}
 
 
 def shape_of(block: Block) -> dict[str, Any]:

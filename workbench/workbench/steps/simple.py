@@ -17,6 +17,7 @@ class ImportHub(Step):
     summary = "Bring a model, dataset or tokenizer in from Hugging Face by name."
     slots = []
     makes = ["weights", "dataset", "tokenizer"]
+    families = ("text", "image")
 
     def settings(self, inputs):
         return [
@@ -58,6 +59,15 @@ class ImportHub(Step):
                 rows.append(dict(row))
                 if i % 2000 == 0:
                     ctx.emit("progress", {"done": i, "total": limit or None, "unit": "rows"})
+            from ..families import image
+
+            if image.has_images(rows):
+                out = ctx.new_block("dataset", name, "image", {}, source={"kind": "hub", "repo": repo})
+                saved = image.rows_from_hub(rows, Path(out.path))
+                attrs = image.write_image_dataset(Path(out.path), saved)
+                ctx.update_block(out.id, attrs)
+                ctx.log(f"Imported {attrs['rows']:,} images ({attrs['captioned']:,} with captions).")
+                return
             out = ctx.new_block("dataset", name, "text", {}, source={"kind": "hub", "repo": repo})
             try:
                 attrs = write_dataset(Path(out.path), rows)
@@ -66,9 +76,12 @@ class ImportHub(Step):
             ctx.update_block(out.id, attrs)
             ctx.log(f"Imported {attrs['rows']:,} rows as {attrs['format']} data.")
             return
-        from huggingface_hub import snapshot_download
+        from huggingface_hub import list_repo_files, snapshot_download
 
         ctx.stage("Downloading files")
+        if s["what"] == "weights" and "model_index.json" in list_repo_files(repo):
+            self._import_pipeline(ctx, repo, name)
+            return
         patterns = ["*.json", "*.txt", "*.model", "tokenizer*", "*.jinja"]
         if s["what"] == "weights":
             patterns += ["*.safetensors"]
@@ -95,6 +108,31 @@ class ImportHub(Step):
             "model_type": c.get("model_type"), "chat_template": bool(getattr(tok, "chat_template", None)),
         })
         ctx.log(f"Imported {name}, about {params / 1e6:,.0f}M parameters.")
+
+
+    @staticmethod
+    def _import_pipeline(ctx: RunContext, repo: str, name: str) -> None:
+        """A diffusers pipeline: an image generator made of several parts."""
+        from huggingface_hub import list_repo_files, snapshot_download
+
+        from ..families import image
+
+        files = list_repo_files(repo)
+        # Prefer safetensors. Older repos only have PyTorch .bin files; those are loaded in a mode
+        # that reads tensors only and can't run code.
+        weights = "safetensors" if any(f.endswith(".safetensors") for f in files) else "bin"
+        out = ctx.new_block("weights", name, "image", {}, source={"kind": "hub", "repo": repo})
+        snapshot_download(repo, local_dir=out.path, allow_patterns=["*.json", "*.txt", f"*.{weights}", "*/*.json",
+                                                                       "*/*.txt", f"*/*.{weights}", "*/*.model"],
+                          ignore_patterns=["*.fp16.*", "*non_ema*", "*.ema.*", "*.msgpack", "*flax*"])
+        if not list(Path(out.path).rglob(f"*.{weights}")):
+            raise ValueError(f"{repo} has no PyTorch weights.")
+        if weights == "bin":
+            ctx.log("This model only has older .bin weight files; they were loaded as plain tensors.")
+        attrs = image.pipeline_attrs(Path(out.path))
+        ctx.update_block(out.id, attrs)
+        kind = "text-to-image model" if attrs["text_to_image"] else "image model"
+        ctx.log(f"Imported {name}, a {kind} ({attrs['pipeline']}) of about {attrs['params'] / 1e6:,.0f}M parameters.")
 
 
 def _count_safetensors(path: Path) -> int:
@@ -149,9 +187,14 @@ class Generate(Step):
     summary = "Ask a model some prompts and keep its answers as a report."
     slots = [Slot("model", "Model", ["weights", "adapter"], "The model to ask.")]
     makes = ["report"]
+    families = ("text", "image")
 
     def settings(self, inputs):
         model = inputs.get("model")
+        if model is not None and model.family == "image":
+            from ..families import image
+
+            return image.generate_settings(model)
         chat = bool(model and model.attrs.get("chat_template")) or bool(model and model.attrs.get("objective") == "sup")
         return [
             Setting("prompts", "Prompts", "lines", ["Once upon a time"], "One prompt per line."),
@@ -167,6 +210,13 @@ class Generate(Step):
     def check(self, inputs, settings, backend):
         model: Block = inputs["model"]
         issues = []
+        if model.family == "image":
+            if model.type == "adapter" and not model.attrs.get("base_id"):
+                issues.append(Issue("error", "This adapter doesn't know its base model.", "model"))
+            if "prompts" in settings and not [p for p in settings["prompts"] or [] if p.strip()]:
+                issues.append(Issue("error", "Add at least one prompt.", "prompts"))
+            n = int(settings["count"]) * max(1, len([p for p in settings.get("prompts") or [""] if p.strip()]))
+            return f"Draw {n} picture(s) with {model.name}.", issues, Estimate()
         if not [p for p in settings.get("prompts") or [] if p.strip()]:
             issues.append(Issue("error", "Add at least one prompt.", "prompts"))
         if model.type == "adapter" and not model.attrs.get("base_id"):
@@ -176,6 +226,11 @@ class Generate(Step):
     def run(self, ctx: RunContext) -> None:
         s = ctx.settings
         block = ctx.inputs["model"]
+        if block.family == "image":
+            from ..families import image
+
+            image.generate(ctx, block, ctx.get_block)
+            return
         ctx.stage("Loading the model")
         model, tok = text.load_model(block, ctx.get_block, text.pick_device(ctx.device), trainable=False)
         prompts = [p for p in s["prompts"] if p.strip()]

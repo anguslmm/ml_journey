@@ -52,11 +52,22 @@ class PlanRequest(BaseModel):
 
 class ArchitectureRequest(BaseModel):
     name: str = "New architecture"
+    family: str = "text"
+    # text
     layers: int = Field(8, ge=1, le=200)
-    width: int = Field(512, ge=16, le=32768)
+    width: int = Field(512, ge=8, le=32768)
     heads: int = Field(8, ge=1, le=256)
     context: int = Field(512, ge=16, le=131072)
     ffn: int | None = Field(None, ge=16)
+    kv_heads: int | None = Field(None, ge=1, le=256)
+    tied: bool = True
+    rope_theta: float = Field(10000.0, gt=0)
+    vocab: int = Field(8192, ge=16, le=1_000_000)  # only for the estimate; the tokenizer decides
+    # image
+    resolution: int = Field(32, ge=8, le=1024)
+    levels: int = Field(3, ge=1, le=7)
+    layers_per_block: int = Field(2, ge=1, le=8)
+    attention: bool = True
 
 
 class BlockPatch(BaseModel):
@@ -301,9 +312,13 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
     @app.get("/api/blocks/{block_id}/preview")
     def block_preview(block_id: str, n: int = 5):
         block = block_or_404(block_id)
-        if block.type == "dataset":
-            return {"rows": preview(Path(block.path), n)}
         folder = Path(block.path)
+        if block.family == "image" and block.type == "dataset":
+            from .families import image
+
+            return image.preview(block)
+        if block.type == "dataset":
+            return {"rows": preview(folder, n)}
         if block.type == "report" and (folder / "samples.json").exists():
             return {"samples": json.loads((folder / "samples.json").read_text())}
         if block.type == "report" and (folder / "metrics.json").exists():
@@ -327,8 +342,9 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
                 if block.type not in slot.accepts:
                     continue
                 reason = None
-                if (block.family or "text") != "text":
-                    reason = f"{step.label} for {block.family} models is coming in a later milestone."
+                fam = block.family or "text"
+                if block.family is not None and fam not in step.families:
+                    reason = f"{step.label} works with {' and '.join(step.families)} models so far."
                 out.append({"step": step.kind, "label": step.label, "slot": slot.name, "slot_label": slot.label,
                             "summary": step.summary, "reason": reason})
         return out
@@ -350,6 +366,21 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
     @app.post("/api/blocks/upload")
     async def upload_dataset(file: UploadFile = File(...), name: str = Form(""), format: str = Form("")):
         data = await file.read()
+        from .families import image
+
+        try:
+            pictures = image.is_image_zip(file.filename or "", data)
+        except Exception as e:
+            raise HTTPException(400, f"Couldn't open that zip: {e}") from e
+        if pictures:
+            block_id, path = store.new_block_dir()
+            try:
+                attrs = image.write_image_dataset(path, image.read_image_zip(data, path))
+            except Exception as e:
+                shutil.rmtree(path, ignore_errors=True)
+                raise HTTPException(400, str(e)) from e
+            return store.add_block("dataset", name or Path(file.filename or "images").stem, "image", attrs,
+                                   {"kind": "upload", "filename": file.filename}, block_id=block_id).to_dict()
         try:
             rows = read_upload(file.filename or "data.txt", data)
             block_id, path = store.new_block_dir()
@@ -499,14 +530,73 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         return store.add_block("dataset", body.name or f"Conversations with {b.name}", "text", attrs,
                                {"kind": "run", "from_endpoint": b.id}, block_id=new_id).to_dict()
 
+    @app.get("/api/blocks/{block_id}/file")
+    def block_file(block_id: str, path: str):
+        """One file from inside a block, such as an image, never anything outside it."""
+        b = block_or_404(block_id)
+        root = Path(b.path).resolve()
+        target = (root / path).resolve()
+        if root not in target.parents or not target.is_file():
+            raise HTTPException(404, "No such file in this block.")
+        return FileResponse(target)
+
+    @app.post("/api/architecture/describe")
+    def describe_architecture(req: ArchitectureRequest):
+        """Parameter count and any problem, for designing a shape before making it."""
+        problem = architecture_problem(req)
+        if problem:
+            return {"ok": False, "problem": problem}
+        if req.family == "image":
+            from .families import image
+
+            a = req.model_dump(include={"resolution", "width", "levels", "layers_per_block", "attention"})
+            cfg = image.unet_config(a)
+            return {"ok": True, "params": image.count_arch_params(a), "channels": cfg["block_out_channels"],
+                    "blocks": cfg["down_block_types"]}
+        a = req.model_dump(include={"layers", "width", "heads", "context", "ffn", "kv_heads", "tied"})
+        a["ffn"] = req.ffn or text.default_ffn(req.width)
+        out = text.shape_breakdown(a, req.vocab)
+        # Memory: weights alone to run it; weights, gradients and Adam's two moments to train it, plus
+        # the cache of keys and values that grows with context.
+        kv = req.kv_heads or req.heads
+        cache = 2 * req.layers * req.context * kv * (req.width // req.heads) * 2
+        out["memory"] = {"run_gb": out["params"] * 2 / 1e9 + cache / 1e9, "train_gb": out["params"] * 16 / 1e9,
+                         "cache_gb": cache / 1e9}
+        return {"ok": True, **out}
+
+    def architecture_problem(req: ArchitectureRequest) -> str | None:
+        if req.family == "image":
+            from .families import image
+
+            return image.check_arch(req.model_dump())
+        if req.family != "text":
+            return f"No architectures for {req.family} models yet."
+        if req.width % req.heads:
+            return "Width must divide evenly by the number of attention heads."
+        if (req.width // req.heads) % 2:
+            return "Width divided by heads must be an even number."
+        if req.kv_heads and req.heads % req.kv_heads:
+            return "Attention heads must divide evenly by the key-value heads."
+        return None
+
     @app.post("/api/blocks/architecture")
     def new_architecture(req: ArchitectureRequest):
+        problem = architecture_problem(req)
+        if problem:
+            raise HTTPException(400, problem)
+        if req.family == "image":
+            attrs = req.model_dump(include={"resolution", "width", "levels", "layers_per_block", "attention"})
+            from .families import image
+
+            attrs["params"] = image.count_arch_params(attrs)
+            return store.add_block("architecture", req.name, "image", attrs).to_dict()
         if req.width % req.heads:
             raise HTTPException(400, "Width must divide evenly by the number of attention heads.")
         if (req.width // req.heads) % 2:
             raise HTTPException(400, "Width divided by heads must be an even number.")
-        attrs = req.model_dump(exclude={"name"})
+        attrs = req.model_dump(include={"layers", "width", "heads", "context", "ffn", "kv_heads", "tied", "rope_theta"})
         attrs["ffn"] = req.ffn or text.default_ffn(req.width)
+        attrs["kv_heads"] = req.kv_heads or req.heads
         return store.add_block("architecture", req.name, "text", attrs).to_dict()
 
     # ---- runs ----

@@ -16,6 +16,11 @@
   --bad-bg: light-dark(#fdecea, #3a1714);
   --series-1: light-dark(#257de0, #338ced);
   --series-2: light-dark(#f47230, #e76624);
+  --cat-1: light-dark(#257de0, #338ced);
+  --cat-2: light-dark(#f47230, #e76624);
+  --cat-3: light-dark(#00b894, #00a888);
+  --cat-4: light-dark(#f2a600, #d28e05);
+  --cat-5: light-dark(#ee7fac, #e24d8b);
   /* block type accents */
   --t-dataset: light-dark(#257de0, #338ced);
   --t-weights: light-dark(#c95400, #ff8a33);
@@ -244,3 +249,22 @@ table.small { font-size: 11px; }
 .heat-wrap { max-height: 68vh; }
 .heat thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
 .heat tbody th { position: sticky; left: 0; background: var(--panel); }
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
+.thumbs.big { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.thumbs figure { margin: 0; display: grid; gap: 2px; }
+.thumbs img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; image-rendering: pixelated; background: var(--tint); }
+.thumbs figcaption { font-size: 11px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.design { display: grid; gap: 8px; }
+.stack { display: grid; gap: 4px; }
+.layer { border: 1px solid var(--line); border-left-width: 6px; border-radius: 8px; padding: 6px 10px; font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; gap: 8px; }
+.layer small { font-weight: 400; color: var(--soft); }
+.repeat { position: relative; display: grid; gap: 4px; padding: 8px 8px 8px 44px; border: 1px dashed var(--line); border-radius: 10px; }
+.repeat .times { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font: 600 15px Outfit, system-ui, sans-serif; }
+.partbar { display: flex; gap: 2px; height: 18px; }
+.partbar span { min-width: 3px; border-radius: 4px; }
+.legend-row > span { display: inline-flex; align-items: center; gap: 4px; }
+.unet { display: grid; gap: 4px; }
+.ulevel { display: flex; justify-content: center; }
+.ubox { background: var(--tint); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; text-align: center; }
+.thumbs img { border: 1px solid var(--line); }

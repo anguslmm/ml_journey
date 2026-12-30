@@ -37,7 +37,7 @@ class Choice:
 class Setting:
     key: str
     label: str
-    kind: str  # "choice" | "int" | "float" | "text" | "lines" | "code"
+    kind: str  # "choice" | "int" | "float" | "bool" | "text" | "lines" | "code"
     default: Any
     help: str
     choices: list[Choice] = field(default_factory=list)
@@ -92,6 +92,7 @@ class Step:
     summary: str = ""
     slots: list[Slot] = []
     makes: list[str] = []
+    families: tuple[str, ...] = ("text",)  # the model families this step works with
 
     def settings(self, inputs: dict[str, Block]) -> list[Setting]:
         """Settings can depend on the inputs, such as which goals a model family offers."""
@@ -130,6 +131,8 @@ class Step:
             if s.kind == "choice" and s.choices and v not in [c.value for c in s.choices]:
                 options = ", ".join(str(c.label) for c in s.choices)
                 issues.append(Issue("error", f"{s.label} must be one of: {options}.", s.key))
+            if s.kind == "bool" and not isinstance(v, bool):
+                issues.append(Issue("error", f"{s.label} must be on or off.", s.key))
             if s.kind in ("int", "float"):
                 if not isinstance(v, (int, float)) or isinstance(v, bool):
                     issues.append(Issue("error", f"{s.label} must be a number.", s.key))

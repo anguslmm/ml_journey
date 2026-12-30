@@ -46,6 +46,7 @@ class Script(Step):
         Slot("c", "Input c", ALL_TYPES, "Any block, as ctx.inputs['c'].", optional=True),
     ]
     makes = ALL_TYPES
+    families = ("text", "image", "multimodal")
 
     def settings(self, inputs):
         return [

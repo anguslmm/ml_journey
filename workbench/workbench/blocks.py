@@ -29,6 +29,8 @@ DATASET_FORMATS = {
     "chat": "conversations or request and answer pairs",
     "pref": "preference pairs",
     "prompts": "problems to practise on",
+    "images": "images",
+    "captioned": "images with captions",
 }
 
 
@@ -46,6 +48,19 @@ class Block:
     def describe(self) -> str:
         """A one-line plain-English summary, used in explanations."""
         a = self.attrs
+        if self.family == "image":
+            p = f"{_human(a['params'])} parameters, " if a.get("params") else ""
+            if self.type == "dataset":
+                return f"{a.get('rows', 0):,} {DATASET_FORMATS.get(a.get('format', ''), 'images')}"
+            if self.type == "architecture":
+                return f"draws {a.get('resolution')}px pictures, {p}no weights yet"
+            if self.type == "weights":
+                what = "draws from a prompt" if a.get("text_to_image") else "draws pictures"
+                return f"{p}{what}, {_origin(self.source)}"
+            if self.type == "adapter":
+                return f"picture add-on for {a.get('base_name', 'its base model')}"
+            if self.type == "report":
+                return f"{a.get('count', 0)} picture(s)"
         if self.type == "dataset":
             n = a.get("rows")
             size = f"{n:,} examples, " if n else ""

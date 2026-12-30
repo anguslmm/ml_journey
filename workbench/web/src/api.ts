@@ -16,7 +16,7 @@ export type Choice = { value: any; label: string; help: string };
 export type Setting = {
   key: string;
   label: string;
-  kind: "choice" | "int" | "float" | "text" | "lines" | "code";
+  kind: "choice" | "int" | "float" | "bool" | "text" | "lines" | "code";
   default: any;
   help: string;
   choices: Choice[];
@@ -109,8 +109,8 @@ export const api = {
     f.append("name", name);
     return call<Block>("POST", "/api/blocks/upload", f);
   },
-  newArchitecture: (a: { name: string; layers: number; width: number; heads: number; context: number }) =>
-    call<Block>("POST", "/api/blocks/architecture", a),
+  newArchitecture: (a: Record<string, any>) => call<Block>("POST", "/api/blocks/architecture", a),
+  describeArchitecture: (a: Record<string, any>) => call<any>("POST", "/api/architecture/describe", a),
   steps: () => call<StepInfo[]>("GET", "/api/steps"),
   describeStep: (kind: string, inputs: Record<string, string>) => call<StepInfo>("POST", `/api/steps/${kind}/describe`, inputs),
   plan: (step: string, inputs: Record<string, string>, settings: Record<string, any>, backend = "local") =>

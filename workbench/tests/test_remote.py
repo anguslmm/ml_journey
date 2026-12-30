@@ -128,12 +128,18 @@ def test_runpod_rents_and_returns(server, tmp_path, monkeypatch):
         "backend": b["id"]}).json()["id"])
     logs = [e["data"]["message"] for e in server.get(f"/api/runs/{run['id']}/events").json() if e["kind"] == "log"]
     assert run["status"] == "succeeded", (run["error"], logs[-6:])
-    time.sleep(1)  # the pod is returned just after the worker finishes
-    assert state["deleted"] == ["pod1"]
+    returned(state)  # the pod is returned just after the worker finishes
     assert state["created"][0]["env"]["PUBLIC_KEY"].startswith("ssh-")
     logs = [e["data"]["message"] for e in server.get(f"/api/runs/{run['id']}/events").json() if e["kind"] == "log"]
     assert any("Returned the machine" in m for m in logs)
     srv.should_exit = True
+
+
+def returned(state, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end and not state["deleted"]:
+        time.sleep(0.2)
+    assert state["deleted"] == ["pod1"]
 
 
 @needs_ssh
@@ -144,8 +150,7 @@ def test_runpod_price_cap(server, tmp_path):
     run = wait_for(server, server.post("/api/runs", json={
         "step": "train_tokenizer", "inputs": {"data": data["id"]}, "backend": b["id"]}).json()["id"])
     assert run["status"] == "failed" and "above your limit" in run["error"]
-    time.sleep(1)
-    assert state["deleted"] == ["pod1"]
+    returned(state)
     srv.should_exit = True
 
 

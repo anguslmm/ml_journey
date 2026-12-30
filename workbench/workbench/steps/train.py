@@ -35,8 +35,18 @@ class Train(Step):
              "Only needed when starting from random weights. Existing models bring their own.", optional=True),
     ]
     makes = ["weights", "adapter"]
+    families = ("text", "image")
+
+    @staticmethod
+    def _image(inputs) -> bool:
+        start = inputs.get("weights")
+        return start is not None and start.family == "image"
 
     def settings(self, inputs: dict[str, Block]) -> list[Setting]:
+        if self._image(inputs):
+            from ..families import image
+
+            return image.train_settings(inputs)
         start = inputs.get("weights")
         data = inputs.get("data")
         scratch = start is not None and start.type == "architecture"
@@ -92,7 +102,7 @@ class Train(Step):
         filled = super().fill(inputs, settings)
         # The usual learning rate depends on which weights change, so follow the chosen
         # method unless the person set a rate themselves.
-        if settings.get("learning_rate") is None and "weights" in inputs:
+        if settings.get("learning_rate") is None and "weights" in inputs and not self._image(inputs):
             filled["learning_rate"] = self._default_lr(inputs["weights"].type == "architecture", filled["method"])
         return filled
 
@@ -123,6 +133,10 @@ class Train(Step):
         return out
 
     def check(self, inputs, settings, backend):
+        if self._image(inputs):
+            from ..families import image
+
+            return image.train_check(inputs, settings, backend)
         start: Block = inputs["weights"]
         data: Block = inputs["data"]
         tok = inputs.get("tokenizer")
@@ -168,8 +182,7 @@ class Train(Step):
         shape = text.shape_of(start)
         vocab = shape.get("vocab") or (tok.attrs.get("vocab_size") if tok else None) or 32000
         if scratch:
-            params = text.count_params(int(start.attrs["layers"]), int(start.attrs["width"]), vocab,
-                                       start.attrs.get("ffn"))
+            params = text.shape_breakdown(start.attrs, vocab)["params"]
             shape["vocab"] = vocab
         else:
             params = start.attrs.get("params") or 0
@@ -231,4 +244,9 @@ class Train(Step):
         return summary, issues, est
 
     def run(self, ctx: RunContext) -> None:
+        if self._image(ctx.inputs):
+            from ..families import image
+
+            image.train(ctx, ctx.device, ctx.get_block)
+            return
         text.train(ctx, ctx.device, ctx.get_block)
