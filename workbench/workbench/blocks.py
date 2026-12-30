@@ -57,6 +57,8 @@ class Block:
             return f"{a.get('layers')} layers, width {a.get('width')}, no weights yet"
         if self.type == "adapter":
             return f"add-on for {a.get('base_name', 'its base model')}"
+        if self.type == "report" and a.get("kind") == "samples":
+            return f"{a.get('count', 'some')} sample(s) from one model"
         if self.type == "tokenizer":
             return f"{a.get('vocab_size', '?'):,} pieces" if a.get("vocab_size") else "a tokenizer"
         return BLOCK_TYPES.get(self.type, self.type)

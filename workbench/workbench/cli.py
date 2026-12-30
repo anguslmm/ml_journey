@@ -27,7 +27,12 @@ def main() -> None:
         if args.home:
             os.environ["WORKBENCH_HOME"] = str(args.home)
         app = create_app(args.home, server_url=url)
+        from .server import WEB_DIST
+
         print(f"Workbench is running at {url}  (library in {app.state.store.home})")
+        if not WEB_DIST.exists():
+            print("The web app isn't built yet, so only the API is available. Build it with:\n"
+                  "  cd web && npm install && npm run build")
         if args.open:
             webbrowser.open(url)
         uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
