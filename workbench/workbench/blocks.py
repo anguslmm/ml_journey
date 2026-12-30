@@ -31,6 +31,7 @@ DATASET_FORMATS = {
     "prompts": "problems to practise on",
     "images": "images",
     "captioned": "images with captions",
+    "image_chat": "pictures with conversations",
 }
 
 
@@ -61,6 +62,16 @@ class Block:
                 return f"picture add-on for {a.get('base_name', 'its base model')}"
             if self.type == "report":
                 return f"{a.get('count', 0)} picture(s)"
+        if self.family == "multimodal":
+            p = f"{_human(a['params'])} parameters, " if a.get("params") else ""
+            if self.type == "dataset":
+                return f"{a.get('rows', 0):,} pictures with conversations"
+            if self.type == "weights":
+                return f"{p}sees pictures and writes, {_origin(self.source)}"
+            if self.type == "adapter":
+                return f"add-on for {a.get('base_name', 'its base model')}, which sees pictures"
+            if self.type == "report":
+                return f"{a.get('count', 0)} answer(s) about pictures"
         if self.type == "dataset":
             n = a.get("rows")
             size = f"{n:,} examples, " if n else ""

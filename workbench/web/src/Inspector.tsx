@@ -23,7 +23,7 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
   extra?: React.ReactNode;
 }) {
   const [uses, setUses] = useState<BlockUse[]>([]);
-  const [preview, setPreview] = useState<{ rows?: any[]; samples?: any[]; files?: string[]; images?: { file: string; caption?: string }[] } | null>(null);
+  const [preview, setPreview] = useState<{ rows?: any[]; samples?: any[]; files?: string[]; images?: { file: string; caption?: string; answer?: string }[] } | null>(null);
   const [name, setName] = useState(block.name);
 
   useEffect(() => {
@@ -78,15 +78,22 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
           <h4>First images</h4>
           <div className="thumbs">
             {preview.images.map((im, i) => (
-              <figure key={i}><img src={fileUrl(block.id, im.file)} alt={im.caption ?? `Image ${i + 1}`} loading="lazy" />{im.caption && <figcaption>{im.caption}</figcaption>}</figure>
+              <figure key={i}><img src={fileUrl(block.id, im.file)} alt={im.caption ?? `Image ${i + 1}`} loading="lazy" />
+                {im.caption && <figcaption>{im.caption}{im.answer && <><br /><b>{im.answer}</b></>}</figcaption>}</figure>
             ))}
           </div>
         </section>
       )}
       {preview?.samples && (
         <section>
-          <h4>{preview.samples[0]?.image ? "Pictures" : "Samples"}</h4>
-          {preview.samples[0]?.image ? (
+          <h4>{block.family === "multimodal" ? "Answers" : preview.samples[0]?.image ? "Pictures" : "Samples"}</h4>
+          {block.family === "multimodal" ? preview.samples.map((s, i) => (
+            <div key={i} className="sample seen">
+              {s.image && <img src={fileUrl(block.id, s.image)} alt={`Picture ${i + 1}`} />}
+              <div><span className="prompt">{s.prompt}</span><span className="output">{s.output}</span>
+                {s.expected && <span className="note">Expected: {s.expected}</span>}</div>
+            </div>
+          )) : preview.samples[0]?.image ? (
             <div className="thumbs big">
               {preview.samples.map((s, i) => (
                 <figure key={i}><img src={fileUrl(block.id, s.image)} alt={s.prompt || `Picture ${i + 1}`} />{s.prompt && <figcaption>{s.prompt}</figcaption>}</figure>
@@ -127,6 +134,19 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s
 function blockFacts(b: Block): [string, string][] {
   const a = b.attrs;
   const out: [string, string][] = [];
+  if (b.family === "multimodal") {
+    if (a.params) out.push(["Parameters", human(a.params)]);
+    if (b.type === "dataset") {
+      out.push(["Conversations", a.rows.toLocaleString()]);
+      out.push(["Pictures", a.images.toLocaleString()]);
+    }
+    if (a.vision_model) out.push(["Sees with", a.vision_model]);
+    if (a.layers) out.push(["Language layers", `${a.layers}`]);
+    if (a.rank) out.push(["Adapter size", `${a.rank}`]);
+    if (a.base_name) out.push(["Base model", a.base_name]);
+    if (b.source.repo) out.push(["From", b.source.repo]);
+    return out;
+  }
   if (b.family === "image") {
     if (a.params) out.push(["Parameters", human(a.params)]);
     if (b.type === "dataset") {
@@ -401,7 +421,7 @@ export function UploadPanel({ onMade }: { onMade: (b: Block) => void }) {
     <div className="panel">
       <span className="kind">New block</span>
       <h3>Upload data</h3>
-      <p className="note">Plain text (.txt, .md) becomes one example per paragraph. JSON Lines, JSON and CSV are read by their columns: text, conversations (messages), or prompt and response pairs are all recognised. A .zip of images becomes an image dataset; captions come from a .txt file beside each image, or a metadata.jsonl or captions.csv listing file names and captions.</p>
+      <p className="note">Plain text (.txt, .md) becomes one example per paragraph. JSON Lines, JSON and CSV are read by their columns: text, conversations (messages), or prompt and response pairs are all recognised. A .zip of images becomes an image dataset; captions come from a .txt file beside each image, or a metadata.jsonl or captions.csv listing file names and captions. If the .jsonl rows hold a question and answer (or messages) for each file name, it becomes pictures with conversations, for models that see.</p>
       <div className="field">
         <label htmlFor="u-file">File</label>
         <input id="u-file" type="file" accept=".txt,.md,.jsonl,.json,.csv,.zip"

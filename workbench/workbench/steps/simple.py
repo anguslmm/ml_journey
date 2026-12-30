@@ -59,8 +59,15 @@ class ImportHub(Step):
                 rows.append(dict(row))
                 if i % 2000 == 0:
                     ctx.emit("progress", {"done": i, "total": limit or None, "unit": "rows"})
-            from ..families import image
+            from ..families import image, multimodal
 
+            if image.has_images(rows) and multimodal.hub_rows_are_multimodal(rows):
+                out = ctx.new_block("dataset", name, "multimodal", {}, source={"kind": "hub", "repo": repo})
+                saved = multimodal.rows_from_hub(rows, Path(out.path))
+                attrs = multimodal.write_dataset(Path(out.path), saved)
+                ctx.update_block(out.id, attrs)
+                ctx.log(f"Imported {attrs['rows']:,} pictures with conversations.")
+                return
             if image.has_images(rows):
                 out = ctx.new_block("dataset", name, "image", {}, source={"kind": "hub", "repo": repo})
                 saved = image.rows_from_hub(rows, Path(out.path))
@@ -94,6 +101,15 @@ class ImportHub(Step):
             return
         config = json.loads((Path(out.path) / "config.json").read_text())
         archs = config.get("architectures") or []
+        from ..families import multimodal
+
+        if multimodal.is_vlm_config(config):
+            if not list(Path(out.path).glob("*.safetensors")):
+                raise ValueError(f"{repo} has no weights in safetensors format.")
+            ctx.update_block(out.id, {**multimodal.model_attrs_from_config(Path(out.path)),
+                                      "params": _count_safetensors(Path(out.path))}, family="multimodal")
+            ctx.log(f"Imported {name}, a model that sees pictures and writes text.")
+            return
         if not any(a.endswith("ForCausalLM") for a in archs):
             raise ValueError(f"{repo} isn't a text generation model ({', '.join(archs) or 'unknown type'}). "
                              "Other kinds of model are coming in later milestones.")
@@ -185,12 +201,18 @@ class Generate(Step):
     kind = "generate"
     label = "Generate"
     summary = "Ask a model some prompts and keep its answers as a report."
-    slots = [Slot("model", "Model", ["weights", "adapter"], "The model to ask.")]
+    slots = [Slot("model", "Model", ["weights", "adapter"], "The model to ask."),
+             Slot("images", "Pictures", ["dataset"], "Only for models that see pictures: the pictures to ask about.",
+                  optional=True)]
     makes = ["report"]
-    families = ("text", "image")
+    families = ("text", "image", "multimodal")
 
     def settings(self, inputs):
         model = inputs.get("model")
+        if model is not None and model.family == "multimodal":
+            from ..families import multimodal
+
+            return multimodal.generate_settings(model, inputs.get("images"))
         if model is not None and model.family == "image":
             from ..families import image
 
@@ -210,6 +232,12 @@ class Generate(Step):
     def check(self, inputs, settings, backend):
         model: Block = inputs["model"]
         issues = []
+        if model.family == "multimodal":
+            from ..families import multimodal
+
+            return multimodal.generate_check(inputs, settings)
+        if "images" in inputs:
+            issues.append(Issue("note", f"{model.name} doesn't look at pictures, so they'll be ignored.", "images"))
         if model.family == "image":
             if model.type == "adapter" and not model.attrs.get("base_id"):
                 issues.append(Issue("error", "This adapter doesn't know its base model.", "model"))
@@ -226,6 +254,11 @@ class Generate(Step):
     def run(self, ctx: RunContext) -> None:
         s = ctx.settings
         block = ctx.inputs["model"]
+        if block.family == "multimodal":
+            from ..families import multimodal
+
+            multimodal.generate(ctx, block, ctx.get_block)
+            return
         if block.family == "image":
             from ..families import image
 

@@ -57,7 +57,45 @@ class RequestLog:
 
 class ChatMessage(BaseModel):
     role: str
-    content: str
+    # A string, or OpenAI-style parts: {"type": "text", "text": ...} and {"type": "image_url", "image_url": {"url": ...}}.
+    content: str | list[dict[str, Any]]
+
+
+def read_picture(url: str):
+    """A picture from a data URL (or a local file path, for scripts on this computer)."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    if url.startswith("data:"):
+        try:
+            raw = base64.b64decode(url.split(",", 1)[1])
+        except Exception as e:
+            raise ValueError("Couldn't read the picture's data URL.") from e
+    elif url.startswith(("http://", "https://")):
+        raise ValueError("Send pictures as data URLs (data:image/png;base64,...); this server doesn't fetch links.")
+    else:
+        raw = Path(url).read_bytes()
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            return im.convert("RGB")
+    except Exception as e:
+        raise ValueError("That isn't a picture this server can read.") from e
+
+
+def split_parts(content) -> tuple[str, list[str]]:
+    """The text of a message and the URLs of any pictures in it."""
+    if isinstance(content, str):
+        return content, []
+    texts, urls = [], []
+    for p in content:
+        if p.get("type") == "text":
+            texts.append(str(p.get("text", "")))
+        elif p.get("type") == "image_url":
+            u = p.get("image_url")
+            urls.append(u.get("url", "") if isinstance(u, dict) else str(u))
+    return "\n".join(texts), urls
 
 
 class ChatRequest(BaseModel):
@@ -101,9 +139,18 @@ def build_app(block_id: str, home: Path | None = None) -> FastAPI:
     else:
         model_block = ep
     device = text.pick_device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
-    model, tok = text.load_model(model_block, store.get_block, device, trainable=False, attn="eager")
+    sees = model_block.family == "multimodal"
+    proc = None
+    if sees:
+        from .families import multimodal
+
+        model, proc = multimodal.load_model(model_block, store.get_block, device)
+        tok = proc.tokenizer
+    else:
+        model, tok = text.load_model(model_block, store.get_block, device, trainable=False, attn="eager")
     model.eval()
-    log = RequestLog(log_folder(store, ep) / "requests.db")
+    folder = log_folder(store, ep)
+    log = RequestLog(folder / "requests.db")
     lock = threading.Lock()  # one generation at a time; a single model can't share its memory well
     name = ep.name
     defaults = ep.attrs
@@ -118,10 +165,19 @@ def build_app(block_id: str, home: Path | None = None) -> FastAPI:
     def temp(t: float | None) -> float:
         return float(defaults.get("temperature", 0.7) if t is None else t)
 
-    def stream_tokens(prompt: str, max_new: int, temperature: float):
+    def encode_chat(msgs: list[dict[str, Any]], pictures: list) -> Any:
+        if not sees:
+            return tok(text.plain_prompt(tok, msgs), return_tensors="pt", add_special_tokens=False).to(device)
+        parts = []
+        for m in msgs:
+            c: list[dict[str, Any]] = [{"type": "image"}] * m.get("pictures", 0)
+            parts.append({"role": m["role"], "content": c + [{"type": "text", "text": m["content"]}]})
+        prompt = proc.apply_chat_template(parts, add_generation_prompt=True)
+        return proc(text=prompt, images=pictures or None, return_tensors="pt").to(device)
+
+    def stream_tokens(enc, max_new: int, temperature: float):
         from transformers import TextIteratorStreamer
 
-        enc = tok(prompt, return_tensors="pt", add_special_tokens=False).to(device)
         streamer = TextIteratorStreamer(tok, skip_prompt=True, skip_special_tokens=True)
         kwargs = dict(**enc, max_new_tokens=max_new, do_sample=temperature > 0, temperature=max(temperature, 1e-5),
                       top_p=0.95, pad_token_id=tok.pad_token_id, streamer=streamer)
@@ -134,9 +190,8 @@ def build_app(block_id: str, home: Path | None = None) -> FastAPI:
         t.start()
         return enc["input_ids"].shape[1], streamer, t
 
-    def complete(prompt: str, max_new: int, temperature: float) -> tuple[str, int, int]:
+    def complete(enc, max_new: int, temperature: float) -> tuple[str, int, int]:
         with lock, torch.no_grad():
-            enc = tok(prompt, return_tensors="pt", add_special_tokens=False).to(device)
             out = model.generate(**enc, max_new_tokens=max_new, do_sample=temperature > 0,
                                  temperature=max(temperature, 1e-5), top_p=0.95, pad_token_id=tok.pad_token_id)
             new = out[0, enc["input_ids"].shape[1]:]
@@ -152,15 +207,38 @@ def build_app(block_id: str, home: Path | None = None) -> FastAPI:
 
     @app.post("/v1/chat/completions")
     def chat(req: ChatRequest):
-        msgs = [m.model_dump() for m in req.messages]
-        if defaults.get("system") and not any(m["role"] == "system" for m in msgs):
-            msgs = [{"role": "system", "content": defaults["system"]}] + msgs
-        prompt = text.plain_prompt(tok, msgs)
-        max_new = limit(req.max_completion_tokens or req.max_tokens)
         t0 = time.time()
         rid = f"chatcmpl-{uuid.uuid4().hex[:16]}"
+        msgs, pictures = [], []
+        try:
+            for m in req.messages:
+                said, urls = split_parts(m.content)
+                if urls and not sees:
+                    raise ValueError(f"{model_block.name} doesn't see pictures. Send text only.")
+                entry: dict[str, Any] = {"role": m.role, "content": said}
+                if urls:
+                    entry["pictures"] = len(urls)
+                    saved = []
+                    for u in urls:
+                        pic = read_picture(u)
+                        rel = f"pictures/{rid}-{len(pictures)}.png"
+                        (folder / "pictures").mkdir(exist_ok=True)
+                        pic.save(folder / rel)
+                        pictures.append(pic)
+                        saved.append(rel)
+                    entry["images"] = saved  # kept in the log so the conversation can become training data
+                msgs.append(entry)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if defaults.get("system") and not any(m["role"] == "system" for m in msgs):
+            msgs = [{"role": "system", "content": defaults["system"]}] + msgs
+        try:
+            enc = encode_chat(msgs, pictures)
+        except Exception as e:
+            raise HTTPException(400, f"Couldn't prepare that conversation for this model: {e}") from e
+        max_new = limit(req.max_completion_tokens or req.max_tokens)
         if req.stream:
-            n_prompt, streamer, thread = stream_tokens(prompt, max_new, temp(req.temperature))
+            n_prompt, streamer, thread = stream_tokens(enc, max_new, temp(req.temperature))
 
             def events():
                 parts = []
@@ -180,7 +258,7 @@ def build_app(block_id: str, home: Path | None = None) -> FastAPI:
 
             return StreamingResponse(events(), media_type="text/event-stream")
         try:
-            out, n_prompt, n_new = complete(prompt, max_new, temp(req.temperature))
+            out, n_prompt, n_new = complete(enc, max_new, temp(req.temperature))
         except Exception as e:
             log.add(id=rid, kind="chat", messages=msgs, error=str(e), latency_ms=(time.time() - t0) * 1000)
             raise HTTPException(500, str(e)) from e
@@ -197,7 +275,8 @@ def build_app(block_id: str, home: Path | None = None) -> FastAPI:
     def completions(req: CompletionRequest):
         t0 = time.time()
         max_new = limit(req.max_tokens)
-        out, n_prompt, n_new = complete(req.prompt, max_new, temp(req.temperature))
+        enc = tok(req.prompt, return_tensors="pt", add_special_tokens=False).to(device)
+        out, n_prompt, n_new = complete(enc, max_new, temp(req.temperature))
         rid = f"cmpl-{uuid.uuid4().hex[:16]}"
         log.add(id=rid, kind="completion", prompt=req.prompt, output=out, prompt_tokens=n_prompt, completion_tokens=n_new,
                 latency_ms=(time.time() - t0) * 1000)

@@ -268,3 +268,9 @@ table.small { font-size: 11px; }
 .ulevel { display: flex; justify-content: center; }
 .ubox { background: var(--tint); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; text-align: center; }
 .thumbs img { border: 1px solid var(--line); }
+.sample.seen { display: grid; grid-template-columns: 64px 1fr; gap: 10px; align-items: start; }
+.sample.seen img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); image-rendering: pixelated; }
+.sample.seen > div { display: flex; flex-direction: column; gap: 4px; }
+.said-picture { display: block; max-width: 160px; max-height: 120px; border-radius: 8px; border: 1px solid var(--line); margin-bottom: 6px; object-fit: contain; }
+.row.attach { align-items: center; }
+.row.attach .said-picture { margin: 0; max-height: 56px; }

@@ -161,8 +161,8 @@ def run(run_id: str, server: str, remote: bool = False, cache: Path | None = Non
     def get_block(block_id: str) -> Block:
         return files.localize(_block(client.get(f"/api/worker/blocks/{block_id}").raise_for_status().json()))
 
-    def update_block(block_id: str, attrs: dict) -> None:
-        client.patch(f"/api/worker/blocks/{block_id}", json={"attrs": attrs}).raise_for_status()
+    def update_block(block_id: str, attrs: dict, family: str | None = None) -> None:
+        client.patch(f"/api/worker/blocks/{block_id}", json={"attrs": attrs, "family": family}).raise_for_status()
 
     set_status("running")
     if remote:

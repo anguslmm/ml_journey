@@ -84,15 +84,21 @@ def test_evaluate_merge_host(server):
     assert streamed
     done = httpx.post(f"{url}/v1/completions", json={"prompt": "User: hi\n", "max_tokens": 4}, timeout=60).json()
     assert "text" in done["choices"][0]
+    nope = httpx.post(f"{url}/v1/chat/completions", timeout=60, json={"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}, {"type": "text", "text": "hi"}]}]})
+    assert nope.status_code == 400 and "doesn't see pictures" in nope.json()["detail"]
+    parts = httpx.post(f"{url}/v1/chat/completions", timeout=60, json={"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "what colour is the red ball"}]}]})
+    assert parts.status_code == 200
     # Through the app's own proxy, as the playground does.
     via = server.post(f"/api/endpoints/{ep}/chat", json={"messages": [{"role": "user", "content": "what colour is the black ball"}]})
     assert via.status_code == 200
 
     time.sleep(0.5)  # the streamed request is logged once its stream ends
     log = server.get(f"/api/endpoints/{ep}/requests").json()
-    assert len(log) == 4
+    assert len(log) == 5  # four chats (the refused picture isn't logged) and one completion
     st = server.get(f"/api/endpoints/{ep}").json()
-    assert st["stats"]["requests"] == 4 and st["stats"]["p50_ms"] > 0
+    assert st["stats"]["requests"] == 5 and st["stats"]["p50_ms"] > 0
 
     chats_logged = [x for x in log if x["kind"] == "chat"]
     server.post(f"/api/endpoints/{ep}/requests/{chats_logged[0]['id']}/rating", json={"rating": 1})
@@ -100,7 +106,7 @@ def test_evaluate_merge_host(server):
     good = server.post(f"/api/endpoints/{ep}/to-dataset", json={"only_good": True}).json()
     assert good["attrs"]["rows"] == 1
     every = server.post(f"/api/endpoints/{ep}/to-dataset", json={}).json()
-    assert every["attrs"]["rows"] == 2  # three chats, minus the one marked bad
+    assert every["attrs"]["rows"] == 3  # four chats, minus the one marked bad
 
     server.post(f"/api/endpoints/{ep}/stop")
     assert server.get(f"/api/endpoints/{ep}").json()["state"] == "stopped"

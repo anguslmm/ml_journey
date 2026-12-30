@@ -98,6 +98,7 @@ class NewBlockBody(BaseModel):
 
 class AttrsBody(BaseModel):
     attrs: dict[str, Any]
+    family: str | None = None
 
 
 class BackendBody(BaseModel):
@@ -317,6 +318,10 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
             from .families import image
 
             return image.preview(block)
+        if block.family == "multimodal" and block.type == "dataset":
+            from .families import multimodal
+
+            return multimodal.preview(block)
         if block.type == "dataset":
             return {"rows": preview(folder, n)}
         if block.type == "report" and (folder / "samples.json").exists():
@@ -373,7 +378,17 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         except Exception as e:
             raise HTTPException(400, f"Couldn't open that zip: {e}") from e
         if pictures:
+            from .families import multimodal
+
             block_id, path = store.new_block_dir()
+            if multimodal.zip_has_conversations(data):
+                try:
+                    attrs = multimodal.write_dataset(path, multimodal.read_zip(data, path))
+                except Exception as e:
+                    shutil.rmtree(path, ignore_errors=True)
+                    raise HTTPException(400, str(e)) from e
+                return store.add_block("dataset", name or Path(file.filename or "pictures").stem, "multimodal", attrs,
+                                       {"kind": "upload", "filename": file.filename}, block_id=block_id).to_dict()
             try:
                 attrs = image.write_image_dataset(path, image.read_image_zip(data, path))
             except Exception as e:
@@ -491,7 +506,11 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
             raise HTTPException(400, "Start the endpoint first.")
         r = httpx.post(f"{url}/v1/chat/completions", json=body, timeout=600)
         if r.status_code >= 400:
-            raise HTTPException(r.status_code, r.text[:500])
+            try:
+                detail = r.json().get("detail") or r.text
+            except ValueError:
+                detail = r.text
+            raise HTTPException(r.status_code, str(detail)[:500])
         return r.json()
 
     @app.post("/api/endpoints/{block_id}/inspect/{what}")
@@ -525,6 +544,27 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         if not rows:
             raise HTTPException(400, "There are no conversations to use yet." if not body.only_good
                                 else "No replies are marked good yet.")
+        if b.family == "multimodal":
+            from .families import multimodal
+
+            seen = []
+            for r in rows:
+                pics = [p for m in r["messages"] for p in m.get("images", [])]
+                if pics:
+                    seen.append({"image": pics[0], "messages": [{"role": m["role"], "content": m["content"]} for m in r["messages"]]})
+            if not seen:
+                raise HTTPException(400, "None of these conversations has a picture to learn from.")
+            new_id, path = store.new_block_dir()
+            (path / "images").mkdir()
+            for i, r in enumerate(seen):
+                rel = f"images/{i:05d}.png"
+                shutil.copy(Path(b.path) / r["image"], path / rel)
+                r["image"] = rel
+            attrs = multimodal.write_dataset(path, seen)
+            return store.add_block("dataset", body.name or f"Conversations with {b.name}", "multimodal", attrs,
+                                   {"kind": "run", "from_endpoint": b.id}, block_id=new_id).to_dict()
+        for r in rows:
+            r["messages"] = [{"role": m["role"], "content": m["content"]} for m in r["messages"]]
         new_id, path = store.new_block_dir()
         attrs = write_dataset(path, rows, "chat")
         return store.add_block("dataset", body.name or f"Conversations with {b.name}", "text", attrs,
@@ -756,7 +796,7 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
     @app.patch("/api/worker/blocks/{block_id}")
     def worker_patch_block(block_id: str, body: AttrsBody):
         block_or_404(block_id)
-        return store.update_block(block_id, attrs=body.attrs).to_dict()
+        return store.update_block(block_id, attrs=body.attrs, family=body.family).to_dict()
 
     # ---- the web app ----
 

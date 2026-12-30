@@ -131,12 +131,15 @@ class Store:
             rows = self._query("select * from blocks order by created_at desc")
         return [_row_block(r) for r in rows]
 
-    def update_block(self, block_id: str, name: str | None = None, attrs: dict | None = None) -> Block:
+    def update_block(self, block_id: str, name: str | None = None, attrs: dict | None = None,
+                     family: str | None = None) -> Block:
         block = self.get_block(block_id)
         if block is None:
             raise KeyError(block_id)
         if name is not None:
             self._exec("update blocks set name=? where id=?", (name, block_id))
+        if family is not None:
+            self._exec("update blocks set family=? where id=?", (family, block_id))
         if attrs is not None:
             merged = {**block.attrs, **attrs}
             self._exec("update blocks set attrs=? where id=?", (json.dumps(merged), block_id))

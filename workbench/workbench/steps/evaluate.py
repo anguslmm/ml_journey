@@ -263,6 +263,7 @@ class Host(Step):
     summary = "Serve a model behind an API that works with OpenAI's clients, and log every request."
     slots = [Slot("model", "Model", ["weights", "adapter"], "The model to serve.")]
     makes = ["endpoint"]
+    families = ("text", "multimodal")
 
     def settings(self, inputs):
         return [
@@ -284,7 +285,12 @@ class Host(Step):
         m = ctx.inputs["model"]
         s = ctx.settings
         ctx.stage("Checking the model loads")
-        text.load_model(m, ctx.get_block, text.pick_device("cpu"), trainable=False)
+        if m.family == "multimodal":
+            from ..families import multimodal
+
+            multimodal.load_model(m, ctx.get_block, text.pick_device("cpu"))
+        else:
+            text.load_model(m, ctx.get_block, text.pick_device("cpu"), trainable=False)
         out = ctx.new_block("endpoint", s.get("output_name") or f"{m.name} API", m.family or "text",
                             {"model_id": m.id, "model_name": m.name, "max_new_tokens": int(s["max_new_tokens"]),
                              "temperature": float(s["temperature"]), "system": s.get("system") or ""})

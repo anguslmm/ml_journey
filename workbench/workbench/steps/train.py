@@ -35,18 +35,26 @@ class Train(Step):
              "Only needed when starting from random weights. Existing models bring their own.", optional=True),
     ]
     makes = ["weights", "adapter"]
-    families = ("text", "image")
+    families = ("text", "image", "multimodal")
 
     @staticmethod
-    def _image(inputs) -> bool:
+    def _family(inputs) -> str:
         start = inputs.get("weights")
-        return start is not None and start.family == "image"
+        return (start.family if start is not None else None) or "text"
+
+    @classmethod
+    def _image(cls, inputs) -> bool:
+        return cls._family(inputs) != "text"
+
+    @staticmethod
+    def _module(inputs):
+        from ..families import image, multimodal
+
+        return image if Train._family(inputs) == "image" else multimodal
 
     def settings(self, inputs: dict[str, Block]) -> list[Setting]:
         if self._image(inputs):
-            from ..families import image
-
-            return image.train_settings(inputs)
+            return self._module(inputs).train_settings(inputs)
         start = inputs.get("weights")
         data = inputs.get("data")
         scratch = start is not None and start.type == "architecture"
@@ -134,9 +142,7 @@ class Train(Step):
 
     def check(self, inputs, settings, backend):
         if self._image(inputs):
-            from ..families import image
-
-            return image.train_check(inputs, settings, backend)
+            return self._module(inputs).train_check(inputs, settings, backend)
         start: Block = inputs["weights"]
         data: Block = inputs["data"]
         tok = inputs.get("tokenizer")
@@ -245,8 +251,6 @@ class Train(Step):
 
     def run(self, ctx: RunContext) -> None:
         if self._image(ctx.inputs):
-            from ..families import image
-
-            image.train(ctx, ctx.device, ctx.get_block)
+            self._module(ctx.inputs).train(ctx, ctx.device, ctx.get_block)
             return
         text.train(ctx, ctx.device, ctx.get_block)

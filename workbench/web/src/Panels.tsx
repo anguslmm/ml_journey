@@ -103,7 +103,7 @@ export function GraderCode({ block }: { block: Block }) {
 // ---------------- endpoints ----------------
 
 type Status = { state: string; url: string | null; error?: string; stats: any };
-type Msg = { role: string; content: string; id?: string; rating?: number };
+type Msg = { role: string; content: string; picture?: string; id?: string; rating?: number };
 
 export function EndpointView({ block, onMadeDataset }: { block: Block; onMadeDataset: (b: Block) => void }) {
   const [st, setSt] = useState<Status | null>(null);
@@ -152,7 +152,7 @@ export function EndpointView({ block, onMadeDataset }: { block: Block; onMadeDat
       </div>
       {tab === "chat" && <Playground block={block} ready={st.state === "running"} onSent={refresh} />}
       {tab === "log" && <RequestLog block={block} log={log} onChanged={refresh} onMadeDataset={onMadeDataset} good={s.rated_good} />}
-      {tab === "use" && <UseFromCode url={st.url} name={block.name} />}
+      {tab === "use" && <UseFromCode url={st.url} name={block.name} sees={block.family === "multimodal"} />}
     </>
   );
 }
@@ -179,16 +179,26 @@ function Playground({ block, ready, onSent }: { block: Block; ready: boolean; on
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [picture, setPicture] = useState<string | null>(null);
+  const sees = block.family === "multimodal";
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "nearest" });
   }, [msgs]);
+  const pick = (f: File | undefined) => {
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => setPicture(r.result as string);
+    r.readAsDataURL(f);
+  };
   const send = async () => {
     if (!draft.trim()) return;
-    const next = [...msgs, { role: "user", content: draft.trim() }];
-    setMsgs(next); setDraft(""); setBusy(true); setErr(null);
+    const next: Msg[] = [...msgs, { role: "user", content: draft.trim(), ...(picture ? { picture } : {}) }];
+    setMsgs(next); setDraft(""); setPicture(null); setBusy(true); setErr(null);
     try {
-      const r = await api.endpointChat(block.id, next.map(({ role, content }) => ({ role, content })));
+      const r = await api.endpointChat(block.id, next.map(({ role, content, picture: p }) => ({
+        role, content: p ? [{ type: "image_url", image_url: { url: p } }, { type: "text", text: content }] : content,
+      })));
       setMsgs([...next, { role: "assistant", content: r.choices[0].message.content, id: r.id }]);
       onSent();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
@@ -203,9 +213,10 @@ function Playground({ block, ready, onSent }: { block: Block; ready: boolean; on
   };
   return (
     <div className="playground">
-      {msgs.length === 0 && <p className="note">Talk to the model. Mark good replies, and later turn the good conversations into training data.</p>}
+      {msgs.length === 0 && <p className="note">Talk to the model{sees ? ", and show it pictures" : ""}. Mark good replies, and later turn the good conversations into training data.</p>}
       {msgs.map((m, i) => (
         <div key={i} className={`bubble ${m.role}`}>
+          {m.picture && <img className="said-picture" src={m.picture} alt="Picture you sent" />}
           {m.content}
           {m.role === "assistant" && m.id && (
             <span className="rate">
@@ -217,6 +228,14 @@ function Playground({ block, ready, onSent }: { block: Block; ready: boolean; on
       ))}
       <div ref={end} />
       {err && <div className="issue error">{err}</div>}
+      {sees && (
+        <div className="row attach">
+          {picture && <img className="said-picture" src={picture} alt="Picture to send" />}
+          <label className="button">{picture ? "Change picture" : "Add a picture"}
+            <input type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} /></label>
+          {picture && <button className="link" onClick={() => setPicture(null)}>Remove</button>}
+        </div>
+      )}
       <div className="row compose">
         <textarea rows={2} value={draft} placeholder={ready ? "Ask something" : "Waiting for the model to load"} disabled={!ready || busy}
           onChange={(e) => setDraft(e.target.value)}
@@ -245,6 +264,9 @@ function RequestLog({ block, log, good, onChanged, onMadeDataset }: { block: Blo
             {new Date(r.at * 1000).toLocaleTimeString()} · {(r.latency_ms / 1000).toFixed(1)}s · {r.completion_tokens ?? 0} tokens
             {r.rating > 0 ? " · marked good" : r.rating < 0 ? " · marked bad" : ""}
           </span>
+          {r.messages?.flatMap((m: any) => m.images ?? []).slice(0, 4).map((p: string) => (
+            <img key={p} className="said-picture" src={`/api/blocks/${block.id}/file?path=${encodeURIComponent(p)}`} alt="Picture sent" />
+          ))}
           <span className="prompt">{r.messages ? r.messages.filter((m: any) => m.role !== "system").at(-1)?.content : r.prompt}</span>
           <span className="output">{r.error ?? r.output}</span>
           {!r.error && (
@@ -259,9 +281,21 @@ function RequestLog({ block, log, good, onChanged, onMadeDataset }: { block: Blo
   );
 }
 
-function UseFromCode({ url, name }: { url: string | null; name: string }) {
+function UseFromCode({ url, name, sees }: { url: string | null; name: string; sees?: boolean }) {
   if (!url) return <p className="note">Start the endpoint to see its address.</p>;
-  const py = `from openai import OpenAI
+  const py = sees ? `import base64
+from openai import OpenAI
+
+client = OpenAI(base_url="${url}/v1", api_key="not-needed")
+picture = base64.b64encode(open("photo.png", "rb").read()).decode()
+reply = client.chat.completions.create(
+    model="${name}",
+    messages=[{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{picture}"}},
+        {"type": "text", "text": "What is in this picture?"},
+    ]}],
+)
+print(reply.choices[0].message.content)` : `from openai import OpenAI
 
 client = OpenAI(base_url="${url}/v1", api_key="not-needed")
 reply = client.chat.completions.create(

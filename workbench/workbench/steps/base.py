@@ -194,7 +194,9 @@ class RunContext:
         self.emit = emit  # emit(kind, data): "log", "metric", "sample", "progress", "stage"
         self.new_block = new_block  # new_block(type, name, family, attrs, files_from=path)
         self.should_stop = should_stop
-        self.update_block: Callable[[str, dict], None] = lambda block_id, attrs: None
+        # update_block(block_id, attrs, family=None): merge attrs, and optionally correct the family
+        # once the files show what kind of model it is.
+        self.update_block: Callable[..., None] = lambda block_id, attrs, family=None: None
 
     def log(self, message: str) -> None:
         self.emit("log", {"message": message})
