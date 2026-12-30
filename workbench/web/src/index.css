@@ -181,3 +181,31 @@ th, td { text-align: start; padding: 4px 6px; border-bottom: 1px solid var(--lin
 textarea.code { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; tab-size: 4; }
 .card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; }
+.tile { background: var(--tint); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; }
+.tile span { font-size: 12px; color: var(--soft); }
+.tile b { font: 600 22px Outfit, system-ui, sans-serif; }
+.tile small { font-size: 11px; color: var(--soft); }
+.sample.right { border-left: 4px solid var(--good); }
+.sample.wrong { border-left: 4px solid var(--bad); }
+.sample .answer { font-size: 12px; color: var(--soft); }
+tr.here td { font-weight: 600; background: var(--tint); }
+.check { font-size: 13px; display: flex; gap: 6px; align-items: center; }
+.check input { width: auto; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 6px; }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; }
+.tabs button[aria-selected="true"] { border-bottom-color: var(--hot); }
+.playground { display: grid; gap: 8px; }
+.bubble { padding: 8px 12px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; font-size: 14px; }
+.bubble.user { background: var(--op); color: var(--op-ink); justify-self: end; }
+.bubble.assistant { background: var(--tint); justify-self: start; }
+.rate { display: flex; gap: 4px; margin-top: 6px; }
+.rate button { min-height: 26px; font-size: 12px; padding: 2px 8px; }
+.rate button[aria-pressed="true"] { background: var(--op); color: var(--op-ink); }
+.compose { flex-wrap: nowrap; align-items: flex-end; }
+.reqlog { display: grid; gap: 6px; }
+.code-view { font-size: 11px; white-space: pre; overflow-x: auto; }
+.grid1 { display: grid; gap: 6px; }
+.hours-bars { display: flex; gap: 2px; height: 40px; align-items: flex-end; }
+.hb { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+.hb span { display: block; width: 100%; background: var(--series-1); border-radius: 2px 2px 0 0; min-height: 1px; }

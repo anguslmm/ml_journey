@@ -242,7 +242,8 @@ def load_tokenizer(path: str):
     return tok
 
 
-def load_model(block: Block, store_get, device, tokenizer_block: Block | None = None, trainable: bool = True):
+def load_model(block: Block, store_get, device, tokenizer_block: Block | None = None, trainable: bool = True,
+               attn: str | None = None):
     """Returns (model, tokenizer) for a weights, adapter or architecture block."""
     import torch
     from transformers import AutoModelForCausalLM
@@ -255,6 +256,8 @@ def load_model(block: Block, store_get, device, tokenizer_block: Block | None = 
             "bos_token_id": tok.bos_token_id, "eos_token_id": tok.eos_token_id, "pad_token_id": tok.pad_token_id,
         }.items() if v is not None}
         config = arch_config(block.attrs, vocab_size=len(tok), special=special)
+        if attn:
+            config._attn_implementation = attn
         torch.manual_seed(0)
         model = AutoModelForCausalLM.from_config(config)
         return model.to(device), tok
@@ -262,11 +265,12 @@ def load_model(block: Block, store_get, device, tokenizer_block: Block | None = 
         from peft import PeftModel
 
         base = store_get(block.attrs["base_id"])
-        model, tok = load_model(base, store_get, device, trainable=False)
+        model, tok = load_model(base, store_get, device, trainable=False, attn=attn)
         model = PeftModel.from_pretrained(model, block.path, is_trainable=trainable)
         return model, tok
     tok = load_tokenizer(block.path)
-    model = AutoModelForCausalLM.from_pretrained(block.path, torch_dtype=torch.float32)
+    kwargs = {"attn_implementation": attn} if attn else {}
+    model = AutoModelForCausalLM.from_pretrained(block.path, dtype=torch.float32, **kwargs)
     return model.to(device), tok
 
 

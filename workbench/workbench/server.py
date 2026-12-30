@@ -7,7 +7,9 @@ this computer or elsewhere.
 
 from __future__ import annotations
 
+import contextlib
 import io
+import json
 import os
 import shutil
 import tarfile
@@ -17,6 +19,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
@@ -27,7 +30,9 @@ from .backends.base import Backend
 from .backends.local import LocalBackend
 from .backends.remote import SSHBackend
 from .backends.runpod import KNOWN_GPUS, RunPodAPI, RunPodBackend
+from . import endpoints as eplog
 from .blocks import BLOCK_TYPES, DATASET_FORMATS, Block
+from .endpoints import Endpoints
 from .families import text
 from .families.text_data import FormatError, preview, read_upload, write_dataset
 from .steps import STEPS
@@ -94,6 +99,26 @@ class KeyBody(BaseModel):
     api_key: str
 
 
+class GraderBody(BaseModel):
+    name: str = "My grader"
+    code: str
+
+
+class RatingBody(BaseModel):
+    rating: int
+
+
+class ToDatasetBody(BaseModel):
+    name: str = ""
+    only_good: bool = False
+
+
+GRADER_EXAMPLE = '''def score(prompt, output, answer):
+    """Return a number from 0 (wrong) to 1 (right)."""
+    return 1.0 if answer.strip().lower() in output.lower() else 0.0
+'''
+
+
 def create_app(home: Path | None = None, server_url: str | None = None, backends: dict[str, Backend] | None = None) -> FastAPI:
     store = Store(home)
     backends = backends or {"local": LocalBackend(store.home)}
@@ -144,8 +169,16 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
                 report(run_id, tail)
         stop_requests.discard(run_id)
 
-    app = FastAPI(title="Workbench")
+    hosted = Endpoints(store.home)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+        hosted.stop_all()
+
+    app = FastAPI(title="Workbench", lifespan=lifespan)
     app.state.store = store
+    app.state.endpoints = hosted
     app.state.backends = backends
     app.state.server_url = server_url or os.environ.get("WORKBENCH_URL", "http://127.0.0.1:8765")
 
@@ -174,7 +207,7 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
 
     @app.get("/api/meta")
     def meta():
-        return {"block_types": BLOCK_TYPES, "dataset_formats": DATASET_FORMATS}
+        return {"block_types": BLOCK_TYPES, "dataset_formats": DATASET_FORMATS, "grader_example": GRADER_EXAMPLE}
 
     def backend_dict(b: Backend) -> dict:
         return {**b.info().to_dict(), "kind": b.kind or "local", "config": b.public_config()}
@@ -261,6 +294,7 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
     @app.delete("/api/blocks/{block_id}")
     def delete_block(block_id: str):
         block_or_404(block_id)
+        hosted.stop(block_id)
         store.delete_block(block_id)
         return {"ok": True}
 
@@ -269,10 +303,14 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         block = block_or_404(block_id)
         if block.type == "dataset":
             return {"rows": preview(Path(block.path), n)}
-        if block.type == "report" and (Path(block.path) / "samples.json").exists():
-            import json
-
-            return {"samples": json.loads((Path(block.path) / "samples.json").read_text())}
+        folder = Path(block.path)
+        if block.type == "report" and (folder / "samples.json").exists():
+            return {"samples": json.loads((folder / "samples.json").read_text())}
+        if block.type == "report" and (folder / "metrics.json").exists():
+            examples = json.loads((folder / "examples.json").read_text()) if (folder / "examples.json").exists() else []
+            return {"metrics": json.loads((folder / "metrics.json").read_text()), "examples": examples[:200]}
+        if block.type == "grader":
+            return {"code": (folder / "grader.py").read_text()}
         files = sorted(p.name for p in Path(block.path).iterdir()) if block.path else []
         return {"files": files}
 
@@ -320,6 +358,103 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         block = store.add_block("dataset", name or Path(file.filename or "data").stem, "text", attrs,
                                 {"kind": "upload", "filename": file.filename}, block_id=block_id)
         return block.to_dict()
+
+    @app.post("/api/blocks/grader")
+    def new_grader(body: GraderBody):
+        import ast
+
+        try:
+            tree = ast.parse(body.code)
+        except SyntaxError as e:
+            raise HTTPException(400, f"Line {e.lineno}: {e.msg}.") from e
+        if not any(isinstance(n, ast.FunctionDef) and n.name == "score" for n in tree.body):
+            raise HTTPException(400, "Define a function score(prompt, output, answer) that returns a number from 0 to 1.")
+        block_id, path = store.new_block_dir()
+        (path / "grader.py").write_text(body.code)
+        return store.add_block("grader", body.name, None, {"lines": body.code.count("\n") + 1}, block_id=block_id).to_dict()
+
+    @app.get("/api/reports/compare")
+    def compare_reports(data_id: str):
+        """Every evaluation on one dataset, best first, for comparing models."""
+        reports = [b for b in store.list_blocks("report") if b.attrs.get("kind") == "eval" and b.attrs.get("data_id") == data_id]
+        def key(b):
+            m = b.attrs.get("metrics", {})
+            return -m["score"] if "score" in m else m.get("loss", 1e9)
+        return [b.to_dict() for b in sorted(reports, key=key)]
+
+    # ---- endpoints ----
+
+    def endpoint_or_404(block_id: str) -> Block:
+        b = block_or_404(block_id)
+        if b.type != "endpoint":
+            raise HTTPException(400, f"{b.name} isn't an endpoint.")
+        return b
+
+    @app.get("/api/endpoints/{block_id}")
+    def endpoint_status(block_id: str):
+        b = endpoint_or_404(block_id)
+        return {**hosted.status(b), "stats": eplog.stats(b)}
+
+    @app.post("/api/endpoints/{block_id}/start")
+    def endpoint_start(block_id: str):
+        b = endpoint_or_404(block_id)
+        if store.get_block(b.attrs.get("model_id", "")) is None:
+            raise HTTPException(400, "This endpoint's model was deleted.")
+        hosted.start(b)
+        return hosted.status(b)
+
+    @app.post("/api/endpoints/{block_id}/stop")
+    def endpoint_stop(block_id: str):
+        b = endpoint_or_404(block_id)
+        hosted.stop(b.id)
+        return hosted.status(b)
+
+    @app.post("/api/endpoints/{block_id}/chat")
+    def endpoint_chat(block_id: str, body: dict):
+        b = endpoint_or_404(block_id)
+        url = hosted.url(b.id)
+        if url is None:
+            raise HTTPException(400, "Start the endpoint first.")
+        r = httpx.post(f"{url}/v1/chat/completions", json=body, timeout=600)
+        if r.status_code >= 400:
+            raise HTTPException(r.status_code, r.text[:500])
+        return r.json()
+
+    @app.post("/api/endpoints/{block_id}/inspect/{what}")
+    def endpoint_inspect(block_id: str, what: str, body: dict):
+        b = block_or_404(block_id)
+        url = hosted.url(b.id)
+        if url is None:
+            raise HTTPException(400, "The model isn't loaded. Open it again.")
+        r = httpx.post(f"{url}/inspect/{what}", json=body, timeout=1200)
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail", r.text)
+            except ValueError:
+                detail = r.text
+            raise HTTPException(r.status_code, str(detail)[:800])
+        return r.json()
+
+    @app.get("/api/endpoints/{block_id}/requests")
+    def endpoint_requests(block_id: str, limit: int = 50, offset: int = 0):
+        return eplog.requests(endpoint_or_404(block_id), limit, offset)
+
+    @app.post("/api/endpoints/{block_id}/requests/{request_id}/rating")
+    def endpoint_rate(block_id: str, request_id: str, body: RatingBody):
+        eplog.rate(endpoint_or_404(block_id), request_id, max(-1, min(1, body.rating)))
+        return {"ok": True}
+
+    @app.post("/api/endpoints/{block_id}/to-dataset")
+    def endpoint_to_dataset(block_id: str, body: ToDatasetBody):
+        b = endpoint_or_404(block_id)
+        rows = eplog.conversations(b, body.only_good)
+        if not rows:
+            raise HTTPException(400, "There are no conversations to use yet." if not body.only_good
+                                else "No replies are marked good yet.")
+        new_id, path = store.new_block_dir()
+        attrs = write_dataset(path, rows, "chat")
+        return store.add_block("dataset", body.name or f"Conversations with {b.name}", "text", attrs,
+                               {"kind": "run", "from_endpoint": b.id}, block_id=new_id).to_dict()
 
     @app.post("/api/blocks/architecture")
     def new_architecture(req: ArchitectureRequest):
@@ -418,6 +553,11 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
             # Outputs of a run that didn't finish are incomplete; don't leave them in the library.
             for block_id in store.get_run(run_id)["outputs"]:
                 store.delete_block(block_id)
+        if body.status == "succeeded":
+            for block_id in store.get_run(run_id)["outputs"]:
+                made = store.get_block(block_id)
+                if made and made.type == "endpoint":
+                    hosted.start(made)
         if body.status in ("succeeded", "failed", "cancelled"):
             stop_requests.discard(run_id)
         store.add_event(run_id, "status", {"status": body.status, "error": body.error})

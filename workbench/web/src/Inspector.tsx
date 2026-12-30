@@ -5,16 +5,20 @@ import {
   type Backend, type Block, type BlockUse, type Plan, type Run, type Setting, type StepInfo,
 } from "./api";
 import RunView from "./RunView";
+import { EndpointView, GraderCode, ReportView } from "./Panels";
 
 // ---------------- blocks ----------------
 
-export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDeleted }: {
+export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDeleted, onSelectBlock, onMade, extra }: {
   block: Block;
   inWorkspace: boolean;
   onAdd: () => void;
   onUse: (u: BlockUse) => void;
   onChanged: () => void;
   onDeleted: () => void;
+  onSelectBlock: (id: string) => void;
+  onMade: (b: Block) => void;
+  extra?: React.ReactNode;
 }) {
   const [uses, setUses] = useState<BlockUse[]>([]);
   const [preview, setPreview] = useState<{ rows?: any[]; samples?: any[]; files?: string[] } | null>(null);
@@ -41,6 +45,10 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
         </dl>
       )}
       {!inWorkspace && <button className="primary" onClick={onAdd}>Add to workspace</button>}
+      {extra}
+      {block.type === "report" && <ReportView block={block} onSelectBlock={onSelectBlock} />}
+      {block.type === "grader" && <GraderCode block={block} />}
+      {block.type === "endpoint" && <EndpointView block={block} onMadeDataset={onMade} />}
 
       {uses.length > 0 && (
         <section>

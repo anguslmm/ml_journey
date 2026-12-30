@@ -1,0 +1,215 @@
+"""Serves one model over HTTP, compatible with OpenAI's chat and completions APIs.
+
+Started by the control server for an endpoint block:
+
+    python -m workbench.serve_model --endpoint blk_abc --port 9001
+
+Every request is logged to requests.db in the endpoint's folder, which the control server
+reads for monitoring. The same process also answers the inspection requests used by the
+Look inside tools, since it already has the model loaded.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from .families import text
+from .store import Store
+
+LOG_SCHEMA = """
+create table if not exists requests (
+    id text primary key, at real not null, kind text not null, messages text, prompt text,
+    output text, prompt_tokens integer, completion_tokens integer, latency_ms real,
+    error text, rating integer
+);
+"""
+
+
+class RequestLog:
+    def __init__(self, path: Path):
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.executescript(LOG_SCHEMA)
+        self.lock = threading.Lock()
+
+    def add(self, **row: Any) -> str:
+        rid = row.pop("id", None) or f"req_{uuid.uuid4().hex[:12]}"
+        cols = ["id", "at", "kind", "messages", "prompt", "output", "prompt_tokens", "completion_tokens", "latency_ms", "error"]
+        vals = [rid, row.get("at", time.time()), row["kind"], json.dumps(row.get("messages")) if row.get("messages") else None,
+                row.get("prompt"), row.get("output"), row.get("prompt_tokens"), row.get("completion_tokens"),
+                row.get("latency_ms"), row.get("error")]
+        with self.lock:
+            self.db.execute(f"insert into requests ({','.join(cols)}) values ({','.join('?' * len(cols))})", vals)
+            self.db.commit()
+        return rid
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ChatRequest(BaseModel):
+    model: str | None = None
+    messages: list[ChatMessage]
+    max_tokens: int | None = None
+    max_completion_tokens: int | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    stream: bool = False
+
+
+class CompletionRequest(BaseModel):
+    model: str | None = None
+    prompt: str
+    max_tokens: int | None = None
+    temperature: float | None = None
+    stream: bool = False
+
+
+def build_app(endpoint_id: str, home: Path | None = None) -> FastAPI:
+    import torch
+
+    store = Store(home)
+    ep = store.get_block(endpoint_id)
+    if ep is None:
+        raise SystemExit(f"No endpoint {endpoint_id}")
+    model_block = store.get_block(ep.attrs["model_id"])
+    if model_block is None:
+        raise SystemExit("The endpoint's model was deleted.")
+    device = text.pick_device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    model, tok = text.load_model(model_block, store.get_block, device, trainable=False, attn="eager")
+    model.eval()
+    log = RequestLog(Path(ep.path) / "requests.db")
+    lock = threading.Lock()  # one generation at a time; a single model can't share its memory well
+    name = ep.name
+    defaults = ep.attrs
+    app = FastAPI(title=name)
+    app.state.model, app.state.tok, app.state.device, app.state.lock = model, tok, device, lock
+    app.state.model_block = model_block
+
+    def limit(n: int | None) -> int:
+        cap = int(defaults.get("max_new_tokens") or 256)
+        return min(n or cap, cap)
+
+    def temp(t: float | None) -> float:
+        return float(defaults.get("temperature", 0.7) if t is None else t)
+
+    def stream_tokens(prompt: str, max_new: int, temperature: float):
+        from transformers import TextIteratorStreamer
+
+        enc = tok(prompt, return_tensors="pt", add_special_tokens=False).to(device)
+        streamer = TextIteratorStreamer(tok, skip_prompt=True, skip_special_tokens=True)
+        kwargs = dict(**enc, max_new_tokens=max_new, do_sample=temperature > 0, temperature=max(temperature, 1e-5),
+                      top_p=0.95, pad_token_id=tok.pad_token_id, streamer=streamer)
+
+        def go():
+            with lock, torch.no_grad():
+                model.generate(**kwargs)
+
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        return enc["input_ids"].shape[1], streamer, t
+
+    def complete(prompt: str, max_new: int, temperature: float) -> tuple[str, int, int]:
+        with lock, torch.no_grad():
+            enc = tok(prompt, return_tensors="pt", add_special_tokens=False).to(device)
+            out = model.generate(**enc, max_new_tokens=max_new, do_sample=temperature > 0,
+                                 temperature=max(temperature, 1e-5), top_p=0.95, pad_token_id=tok.pad_token_id)
+            new = out[0, enc["input_ids"].shape[1]:]
+            return tok.decode(new, skip_special_tokens=True), enc["input_ids"].shape[1], int(new.shape[0])
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "model": model_block.name}
+
+    @app.get("/v1/models")
+    def models():
+        return {"object": "list", "data": [{"id": name, "object": "model", "owned_by": "workbench"}]}
+
+    @app.post("/v1/chat/completions")
+    def chat(req: ChatRequest):
+        msgs = [m.model_dump() for m in req.messages]
+        if defaults.get("system") and not any(m["role"] == "system" for m in msgs):
+            msgs = [{"role": "system", "content": defaults["system"]}] + msgs
+        prompt = text.plain_prompt(tok, msgs)
+        max_new = limit(req.max_completion_tokens or req.max_tokens)
+        t0 = time.time()
+        rid = f"chatcmpl-{uuid.uuid4().hex[:16]}"
+        if req.stream:
+            n_prompt, streamer, thread = stream_tokens(prompt, max_new, temp(req.temperature))
+
+            def events():
+                parts = []
+                for piece in streamer:
+                    parts.append(piece)
+                    chunk = {"id": rid, "object": "chat.completion.chunk", "created": int(t0), "model": name,
+                             "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]}
+                    yield f"data: {json.dumps(chunk)}\n\n"
+                thread.join()
+                out = "".join(parts)
+                end = {"id": rid, "object": "chat.completion.chunk", "created": int(t0), "model": name,
+                       "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+                yield f"data: {json.dumps(end)}\n\n"
+                yield "data: [DONE]\n\n"
+                log.add(id=rid, kind="chat", messages=msgs, output=out, prompt_tokens=n_prompt,
+                        completion_tokens=len(tok.encode(out, add_special_tokens=False)), latency_ms=(time.time() - t0) * 1000)
+
+            return StreamingResponse(events(), media_type="text/event-stream")
+        try:
+            out, n_prompt, n_new = complete(prompt, max_new, temp(req.temperature))
+        except Exception as e:
+            log.add(id=rid, kind="chat", messages=msgs, error=str(e), latency_ms=(time.time() - t0) * 1000)
+            raise HTTPException(500, str(e)) from e
+        log.add(id=rid, kind="chat", messages=msgs, output=out, prompt_tokens=n_prompt, completion_tokens=n_new,
+                latency_ms=(time.time() - t0) * 1000)
+        return {
+            "id": rid, "object": "chat.completion", "created": int(t0), "model": name,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": out},
+                         "finish_reason": "length" if n_new >= max_new else "stop"}],
+            "usage": {"prompt_tokens": n_prompt, "completion_tokens": n_new, "total_tokens": n_prompt + n_new},
+        }
+
+    @app.post("/v1/completions")
+    def completions(req: CompletionRequest):
+        t0 = time.time()
+        max_new = limit(req.max_tokens)
+        out, n_prompt, n_new = complete(req.prompt, max_new, temp(req.temperature))
+        rid = f"cmpl-{uuid.uuid4().hex[:16]}"
+        log.add(id=rid, kind="completion", prompt=req.prompt, output=out, prompt_tokens=n_prompt, completion_tokens=n_new,
+                latency_ms=(time.time() - t0) * 1000)
+        return {"id": rid, "object": "text_completion", "created": int(t0), "model": name,
+                "choices": [{"index": 0, "text": out, "finish_reason": "length" if n_new >= max_new else "stop"}],
+                "usage": {"prompt_tokens": n_prompt, "completion_tokens": n_new, "total_tokens": n_prompt + n_new}}
+
+    try:
+        from .inspect import add_inspect_routes
+    except ImportError:
+        pass
+    else:
+        add_inspect_routes(app)
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--host", default="127.0.0.1")
+    args = parser.parse_args()
+    uvicorn.run(build_app(args.endpoint), host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

@@ -9,13 +9,14 @@ import {
   type Backend, type Block, type BlockUse, type Graph, type GraphNode, type Run, type StepInfo,
 } from "./api";
 import { ArchitecturePanel, BlockPanel, StepPanel, UploadPanel } from "./Inspector";
+import { GraderPanel } from "./Panels";
 import { statusLabel } from "./RunView";
 import ComputePanel from "./Compute";
 
 type Selection =
   | { kind: "node"; id: string }
   | { kind: "block"; blockId: string }
-  | { kind: "new"; what: "architecture" | "upload" }
+  | { kind: "new"; what: "architecture" | "upload" | "grader" }
   | { kind: "compute" }
   | null;
 
@@ -89,11 +90,13 @@ function Workbench() {
   const flow = useReactFlow();
 
   const refreshBlocks = useCallback(() => api.blocks().then(setBlocks), []);
+  const [graderExample, setGraderExample] = useState("");
 
   useEffect(() => {
     refreshBlocks();
     api.steps().then(setSteps);
     refreshBackends();
+    api.meta().then((m) => setGraderExample(m.grader_example));
     (async () => {
       const list = await api.workspaces();
       const w = list.length ? await api.workspace(list[0].id) : await api.createWorkspace("My workspace", { nodes: [], edges: [] });
@@ -329,12 +332,18 @@ function Workbench() {
   };
 
   const useBlock = (u: BlockUse, blockId: string) => addStepNode(u.step, { slot: u.slot, blockId });
+  const selectBlock = (id: string) => {
+    const n = graph.nodes.find((x) => x.kind === "block" && x.blockId === id);
+    setSel(n ? { kind: "node", id: n.id } : { kind: "block", blockId: id });
+  };
 
   let inspector: React.ReactNode = <Welcome hasBlocks={blocks.length > 0} />;
   if (sel?.kind === "compute") {
     inspector = <ComputePanel backends={backends} onChanged={refreshBackends} />;
   } else if (sel?.kind === "new" && sel.what === "architecture") {
     inspector = <ArchitecturePanel onMade={(b) => { refreshBlocks(); addBlockNode(b.id); setSel({ kind: "block", blockId: b.id }); }} />;
+  } else if (sel?.kind === "new" && sel.what === "grader") {
+    inspector = <GraderPanel example={graderExample} onMade={(b) => { refreshBlocks(); addBlockNode(b.id); setSel({ kind: "block", blockId: b.id }); }} />;
   } else if (sel?.kind === "new" && sel.what === "upload") {
     inspector = <UploadPanel onMade={(b) => { refreshBlocks(); addBlockNode(b.id); setSel({ kind: "block", blockId: b.id }); }} />;
   } else if (selectedBlock) {
@@ -343,6 +352,8 @@ function Workbench() {
       <BlockPanel key={selectedBlock.id} block={selectedBlock} inWorkspace={inWs}
         onAdd={() => { const id = addBlockNode(selectedBlock.id); setSel({ kind: "node", id }); }}
         onUse={(u) => useBlock(u, selectedBlock.id)} onChanged={refreshBlocks}
+        onSelectBlock={selectBlock}
+        onMade={(b) => { refreshBlocks().then(() => setSel({ kind: "block", blockId: b.id })); }}
         onDeleted={() => {
           setGraph((g) => {
             const gone = new Set(g.nodes.filter((n) => n.kind === "block" && n.blockId === selectedBlock.id).map((n) => n.id));
@@ -395,6 +406,7 @@ function Workbench() {
           <button onClick={() => setSel({ kind: "new", what: "upload" })}>Upload data</button>
           <button onClick={() => addStepNode("import")}>Import from Hugging Face</button>
           <button onClick={() => setSel({ kind: "new", what: "architecture" })}>New architecture</button>
+          <button onClick={() => setSel({ kind: "new", what: "grader" })}>New grader</button>
         </div>
         <h2>Library</h2>
         {!grouped.length && <p className="note">Nothing here yet. Upload some data, import a model, or design an architecture.</p>}
