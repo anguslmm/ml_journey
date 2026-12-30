@@ -88,6 +88,14 @@ class Train(Step):
                     advanced=True),
         ]
 
+    def fill(self, inputs, settings):
+        filled = super().fill(inputs, settings)
+        # The usual learning rate depends on which weights change, so follow the chosen
+        # method unless the person set a rate themselves.
+        if settings.get("learning_rate") is None and "weights" in inputs:
+            filled["learning_rate"] = self._default_lr(inputs["weights"].type == "architecture", filled["method"])
+        return filled
+
     @staticmethod
     def _default_lr(scratch: bool, method: str) -> float:
         if scratch:

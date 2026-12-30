@@ -118,15 +118,29 @@ def render_chat(tok, messages: list[dict[str, str]]) -> tuple[list[int], list[in
     return _render_plain(tok, messages)
 
 
+def chat_ids(tok, messages, add_generation_prompt: bool = False) -> list[int]:
+    """Token ids for a conversation under the tokenizer's chat template.
+
+    transformers 5 returns a BatchEncoding from apply_chat_template(tokenize=True), and
+    older versions return a plain list, so accept either.
+    """
+    out = tok.apply_chat_template(messages, tokenize=True, add_generation_prompt=add_generation_prompt)
+    if hasattr(out, "keys"):
+        out = out["input_ids"]
+    if out and isinstance(out[0], list):  # batched form
+        out = out[0]
+    return list(out)
+
+
 def _render_with_template(tok, messages):
     prev: list[int] = []
     labels: list[int] = []
     for i, m in enumerate(messages):
-        upto = list(tok.apply_chat_template(messages[: i + 1], tokenize=True))
+        upto = chat_ids(tok, messages[: i + 1])
         if upto[: len(prev)] != prev:
             return None, None  # this template isn't prefix-stable; use the simple format
         if m["role"] == "assistant":
-            head = list(tok.apply_chat_template(messages[:i], tokenize=True, add_generation_prompt=True)) if i else []
+            head = chat_ids(tok, messages[:i], add_generation_prompt=True) if i else []
             if head[: len(prev)] != prev or upto[: len(head)] != head:
                 return None, None
             labels += [IGNORE] * (len(head) - len(prev)) + upto[len(head):]
