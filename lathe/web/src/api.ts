@@ -58,6 +58,10 @@ export interface Artifact {
 export interface RunRecord {
   id: string
   name: string
+  experiment: string
+  notes: string
+  starred: boolean
+  tags: string[]
   operation: string
   status: string
   driver: string
@@ -71,8 +75,26 @@ export interface RunRecord {
     message: string
     recommended_step?: number
   }>
+  summary?: {
+    steps: number
+    latest_train_loss: number | null
+    best_eval_loss: number | null
+    perplexity: number | null
+    avg_tps: number | null
+    peak_memory_gb: number | null
+  }
   created_at: string
   updated_at: string
+}
+
+export interface ExperimentGroup {
+  name: string
+  run_count: number
+  running_count: number
+  best_eval_loss: number | null
+  best_train_loss: number | null
+  updated_at: string
+  runs: RunRecord[]
 }
 
 export interface MetricPoint {
@@ -140,6 +162,11 @@ export const api = {
     req<Artifact>('/api/artifacts/hf-dataset', { method: 'POST', body: JSON.stringify(body) }),
   createSyntheticDataset: (body: Record<string, any>) =>
     req<Artifact>('/api/datasets/synthetic', { method: 'POST', body: JSON.stringify(body) }),
+  generateSeedPrompts: (body: Record<string, any>) =>
+    req<{ prompts: string[]; count: number }>('/api/datasets/generate-prompts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   uploadDatasetFile: (name: string, subtype: string, file: File) => {
     const fd = new FormData()
     fd.append('name', name)
@@ -161,8 +188,26 @@ export const api = {
   getGraph: () => req<{ nodes: any[]; edges: any[] }>('/api/graph'),
   launchJob: (spec: Record<string, any>) =>
     req<RunRecord>('/api/jobs', { method: 'POST', body: JSON.stringify(spec) }),
+  launchSweep: (base_spec: Record<string, any>, sweep_param: string, sweep_values: any[]) =>
+    req<RunRecord[]>('/api/jobs/sweep', {
+      method: 'POST',
+      body: JSON.stringify({ base_spec, sweep_param, sweep_values }),
+    }),
   renderYaml: (spec: Record<string, any>) =>
     req<{ yaml: string }>('/api/jobs/yaml', { method: 'POST', body: JSON.stringify(spec) }),
+  listExperiments: () => req<ExperimentGroup[]>('/api/experiments'),
+  compareRuns: (run_ids: string[]) =>
+    req<{ runs: any[]; diff_keys: string[]; same_keys: string[] }>('/api/experiments/compare', {
+      method: 'POST',
+      body: JSON.stringify({ run_ids }),
+    }),
+  patchRun: (id: string, body: Record<string, any>) =>
+    req<RunRecord>(`/api/runs/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  arenaCompare: (body: Record<string, any>) =>
+    req<{ model_a: string; model_b: string; rows: any[] }>('/api/arena/compare', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   listRuns: () => req<RunRecord[]>('/api/runs'),
   getRun: (id: string) => req<{ run: RunRecord; metrics: MetricPoint[] }>(`/api/runs/${id}`),
   cancelRun: (id: string) => req<{ cancelled_requested: boolean }>(`/api/runs/${id}/cancel`, { method: 'POST' }),

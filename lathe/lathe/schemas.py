@@ -85,6 +85,8 @@ class JobSpec(BaseModel):
     api_version: str = "lathe/v1"
     operation: str  # pretrain | chat_sft | finetune_lora | dpo_align | grpo_rlvr | train_sae | train_image_dit | train_vlm | train_tokenizer | evaluate
     name: str
+    experiment: str = "default"
+    notes: str = ""
     inputs: dict[str, str] = Field(default_factory=dict)
     hyperparams: dict[str, Any] = Field(default_factory=dict)
     compute: dict[str, Any] = Field(default_factory=lambda: {"driver": "local_mlx"})
@@ -102,6 +104,10 @@ class JobSpec(BaseModel):
 class RunRecord(BaseModel):
     id: str
     name: str
+    experiment: str = "default"
+    notes: str = ""
+    starred: bool = False
+    tags: list[str] = Field(default_factory=list)
     operation: str
     status: str  # queued | queued_remote | running | completed | failed | cancelled
     driver: str

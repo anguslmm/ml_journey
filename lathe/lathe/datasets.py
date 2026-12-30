@@ -478,6 +478,47 @@ def import_hf_dataset(
     return ingest_raw_corpus(registry=registry, name=short_name, text="\n".join(lines), workspace=workspace)
 
 
+def generate_seed_prompts(
+    *,
+    api_base_url: str,
+    api_key: str,
+    model_name: str,
+    topic: str,
+    count: int = 25,
+) -> list[str]:
+    """Use an OpenAI-compatible teacher LLM to auto-generate N diverse user prompts on a topic."""
+    base = api_base_url.rstrip("/")
+    headers = {"Content-Type": "application/json"}
+    if api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+
+    instruction = (
+        f"Generate exactly {count} diverse, realistic, distinct user prompts about: {topic}.\n"
+        "Vary difficulty, phrasing, and edge cases. Return ONLY a plain newline-separated list "
+        "with no numbering, no bullets, and no intro/outro text."
+    )
+    with httpx.Client(timeout=60.0) as client:
+        resp = client.post(
+            f"{base}/chat/completions",
+            headers=headers,
+            json={
+                "model": model_name,
+                "messages": [{"role": "user", "content": instruction}],
+                "temperature": 0.9,
+                "max_tokens": min(4096, count * 40),
+            },
+        )
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"]
+
+    lines = []
+    for raw in content.splitlines():
+        cleaned = raw.strip().lstrip("0123456789.-•* ")
+        if cleaned and len(cleaned) > 5:
+            lines.append(cleaned)
+    return lines[:count]
+
+
 def generate_synthetic_dataset(
     *,
     registry: LatheRegistry,

@@ -23,6 +23,7 @@ from lathe.config import (
     get_workspace_dir,
 )
 from lathe.datasets import (
+    generate_seed_prompts,
     generate_synthetic_dataset,
     import_hf_dataset,
     ingest_preference_pairs,
@@ -173,6 +174,40 @@ class SyntheticDatasetRequest(BaseModel):
     system_prompt: str = "You are a concise, accurate AI engineering assistant."
     seed_prompts: list[str]
     target_subtype: str = "sft_chat"
+
+
+class GeneratePromptsRequest(BaseModel):
+    api_base_url: str = "http://localhost:11434/v1"
+    api_key: str = ""
+    model_name: str = "qwen2.5:14b"
+    topic: str
+    count: int = 25
+
+
+class RunMetaPatchRequest(BaseModel):
+    experiment: str | None = None
+    notes: str | None = None
+    starred: bool | None = None
+    tags: list[str] | None = None
+
+
+class CompareRunsRequest(BaseModel):
+    run_ids: list[str]
+
+
+class SweepJobRequest(BaseModel):
+    base_spec: JobSpec
+    sweep_param: str
+    sweep_values: list[Any]
+
+
+class ArenaCompareRequest(BaseModel):
+    model_a_id: str
+    model_b_id: str
+    prompts: list[str]
+    use_chat_template: bool = True
+    max_tokens: int = 64
+    temperature: float = 0.4
 
 
 class ChatMessage(BaseModel):
@@ -401,6 +436,20 @@ def create_app(workspace: Path | None = None) -> FastAPI:
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
 
+    @app.post("/api/datasets/generate-prompts")
+    def auto_generate_prompts(req: GeneratePromptsRequest) -> dict[str, Any]:
+        try:
+            prompts = generate_seed_prompts(
+                api_base_url=req.api_base_url,
+                api_key=req.api_key,
+                model_name=req.model_name,
+                topic=req.topic,
+                count=max(1, min(req.count, 200)),
+            )
+            return {"prompts": prompts, "count": len(prompts)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     @app.post("/api/artifacts/upload")
     async def upload_dataset_file(
         name: str = Form(...),
@@ -517,19 +566,97 @@ def create_app(workspace: Path | None = None) -> FastAPI:
     def get_graph() -> dict[str, Any]:
         return build_lineage_graph(registry.list_artifacts())
 
-    # ---------- Jobs & Live SSE Runs ----------
+    # ---------- Jobs, Sweeps, Experiments & Live SSE Runs ----------
     @app.post("/api/jobs")
     def launch_job(spec: JobSpec) -> dict[str, Any]:
         run = runner.submit(spec)
         return run.model_dump()
 
+    @app.post("/api/jobs/sweep")
+    def launch_sweep(req: SweepJobRequest) -> list[dict[str, Any]]:
+        if not req.sweep_values:
+            raise HTTPException(status_code=400, detail="Provide at least 1 sweep value.")
+        specs: list[JobSpec] = []
+        for idx, raw_val in enumerate(req.sweep_values[:12]):
+            # Coerce numeric strings cleanly when sweeping numeric hyperparams
+            val: Any = raw_val
+            if isinstance(raw_val, str):
+                s = raw_val.strip()
+                try:
+                    val = int(s) if s.isdigit() else float(s)
+                except ValueError:
+                    val = s
+            hp = {**req.base_spec.hyperparams, req.sweep_param: val}
+            spec_i = req.base_spec.model_copy(
+                update={
+                    "name": f"{req.base_spec.name}-{req.sweep_param}={val}",
+                    "hyperparams": hp,
+                }
+            )
+            specs.append(spec_i)
+        runs = runner.submit_sweep(specs)
+        return [r.model_dump() for r in runs]
+
     @app.post("/api/jobs/yaml")
     def render_yaml(spec: JobSpec) -> dict[str, str]:
         return {"yaml": spec.to_yaml()}
 
+    @app.get("/api/experiments")
+    def list_experiments() -> list[dict[str, Any]]:
+        return registry.list_experiments()
+
+    @app.post("/api/experiments/compare")
+    def compare_experiments(req: CompareRunsRequest) -> dict[str, Any]:
+        return registry.compare_runs(req.run_ids)
+
     @app.get("/api/runs")
     def list_runs() -> list[dict[str, Any]]:
-        return [r.model_dump() for r in registry.list_runs()]
+        return [registry.summarize_run(r) for r in registry.list_runs()]
+
+    @app.patch("/api/runs/{run_id}")
+    def patch_run(run_id: str, req: RunMetaPatchRequest) -> dict[str, Any]:
+        updated = registry.update_run_meta(
+            run_id, experiment=req.experiment, notes=req.notes, starred=req.starred, tags=req.tags
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return registry.summarize_run(updated)
+
+    @app.post("/api/arena/compare")
+    def arena_compare(req: ArenaCompareRequest) -> dict[str, Any]:
+        art_a = registry.get_artifact(req.model_a_id)
+        art_b = registry.get_artifact(req.model_b_id)
+        if not art_a or not art_b:
+            raise HTTPException(status_code=404, detail="Both model checkpoints must exist.")
+        rows = []
+        for p in [x.strip() for x in req.prompts if x.strip()][:10]:
+            msgs = [{"role": "user", "content": p}]
+            res_a = model_server.generate(
+                registry=registry,
+                artifact=art_a,
+                prompt=p,
+                messages=msgs,
+                use_chat_template=req.use_chat_template,
+                max_tokens=req.max_tokens,
+                temperature=req.temperature,
+            )
+            res_b = model_server.generate(
+                registry=registry,
+                artifact=art_b,
+                prompt=p,
+                messages=msgs,
+                use_chat_template=req.use_chat_template,
+                max_tokens=req.max_tokens,
+                temperature=req.temperature,
+            )
+            rows.append(
+                {
+                    "prompt": p,
+                    "a": {"text": res_a["text"], "ttft_ms": res_a["ttft_ms"], "tps": res_a["tokens_per_sec"]},
+                    "b": {"text": res_b["text"], "ttft_ms": res_b["ttft_ms"], "tps": res_b["tokens_per_sec"]},
+                }
+            )
+        return {"model_a": art_a.name, "model_b": art_b.name, "rows": rows}
 
     @app.get("/api/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:

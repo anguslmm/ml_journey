@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import uuid
 from datetime import UTC, datetime
@@ -49,6 +50,10 @@ class LatheRegistry:
                 CREATE TABLE IF NOT EXISTS runs (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
+                    experiment TEXT NOT NULL DEFAULT 'default',
+                    notes TEXT NOT NULL DEFAULT '',
+                    starred INTEGER NOT NULL DEFAULT 0,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
                     operation TEXT NOT NULL,
                     status TEXT NOT NULL,
                     driver TEXT NOT NULL,
@@ -102,6 +107,16 @@ class LatheRegistry:
                 );
                 """
             )
+            # Safe schema migration for existing .lathe/lathe.sqlite3 databases
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+            if "experiment" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN experiment TEXT NOT NULL DEFAULT 'default'")
+            if "notes" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
+            if "starred" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN starred INTEGER NOT NULL DEFAULT 0")
+            if "tags_json" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
 
     # ---------- Artifacts ----------
     def register_artifact(
@@ -191,7 +206,7 @@ class LatheRegistry:
             cur = conn.execute("DELETE FROM artifacts WHERE id = ?", (artifact_id,))
             return cur.rowcount > 0
 
-    # ---------- Runs ----------
+    # ---------- Runs & Experiments ----------
     def create_run(
         self,
         *,
@@ -199,21 +214,126 @@ class LatheRegistry:
         operation: str,
         driver: str,
         spec: dict[str, Any],
+        experiment: str = "default",
+        notes: str = "",
+        tags: list[str] | None = None,
         run_id: str | None = None,
         status: str = "queued",
     ) -> RunRecord:
         rid = run_id or f"run_{uuid.uuid4().hex[:10]}"
         now = _now()
+        exp_clean = (experiment or "default").strip() or "default"
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO runs
-                (id, name, operation, status, driver, spec_json, output_artifact_id, error, diagnostics_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, '[]', ?, ?)
+                (id, name, experiment, notes, starred, tags_json, operation, status, driver, spec_json, output_artifact_id, error, diagnostics_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, NULL, '[]', ?, ?)
                 """,
-                (rid, name, operation, status, driver, json.dumps(spec), now, now),
+                (rid, name, exp_clean, notes, json.dumps(tags or []), operation, status, driver, json.dumps(spec), now, now),
             )
         return self.get_run(rid)  # type: ignore
+
+    def update_run_meta(
+        self,
+        run_id: str,
+        *,
+        experiment: str | None = None,
+        notes: str | None = None,
+        starred: bool | None = None,
+        tags: list[str] | None = None,
+    ) -> RunRecord | None:
+        fields: list[str] = ["updated_at = ?"]
+        vals: list[Any] = [_now()]
+        if experiment is not None:
+            fields.append("experiment = ?")
+            vals.append(experiment.strip() or "default")
+        if notes is not None:
+            fields.append("notes = ?")
+            vals.append(notes)
+        if starred is not None:
+            fields.append("starred = ?")
+            vals.append(1 if starred else 0)
+        if tags is not None:
+            fields.append("tags_json = ?")
+            vals.append(json.dumps(tags))
+        vals.append(run_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE runs SET {', '.join(fields)} WHERE id = ?", vals)
+        return self.get_run(run_id)
+
+    def summarize_run(self, run: RunRecord) -> dict[str, Any]:
+        metrics = self.get_metrics(run.id)
+        t_losses = [m.train_loss for m in metrics if m.train_loss is not None]
+        e_losses = [m.eval_loss for m in metrics if m.eval_loss is not None]
+        tps_vals = [m.tokens_per_sec for m in metrics if m.tokens_per_sec is not None]
+        mem_vals = [m.memory_gb for m in metrics if m.memory_gb is not None]
+        best_eval = min(e_losses) if e_losses else None
+        ppl = round(math.exp(min(best_eval, 20.0)), 2) if (best_eval is not None and best_eval >= 0 and run.operation in {"pretrain", "chat_sft", "finetune_lora"}) else None
+        return {
+            **run.model_dump(),
+            "summary": {
+                "steps": metrics[-1].step if metrics else 0,
+                "latest_train_loss": t_losses[-1] if t_losses else None,
+                "best_eval_loss": best_eval,
+                "perplexity": ppl,
+                "avg_tps": round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else None,
+                "peak_memory_gb": max(mem_vals) if mem_vals else None,
+            },
+        }
+
+    def list_experiments(self) -> list[dict[str, Any]]:
+        runs = self.list_runs()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for r in runs:
+            grouped.setdefault(r.experiment, []).append(self.summarize_run(r))
+        out = []
+        for exp_name, items in grouped.items():
+            evals = [x["summary"]["best_eval_loss"] for x in items if x["summary"]["best_eval_loss"] is not None]
+            trains = [x["summary"]["latest_train_loss"] for x in items if x["summary"]["latest_train_loss"] is not None]
+            out.append(
+                {
+                    "name": exp_name,
+                    "run_count": len(items),
+                    "running_count": sum(1 for x in items if x["status"] in {"running", "queued", "queued_remote"}),
+                    "best_eval_loss": min(evals) if evals else None,
+                    "best_train_loss": min(trains) if trains else None,
+                    "updated_at": items[0]["updated_at"],
+                    "runs": items,
+                }
+            )
+        return sorted(out, key=lambda e: e["updated_at"], reverse=True)
+
+    def compare_runs(self, run_ids: list[str]) -> dict[str, Any]:
+        selected: list[dict[str, Any]] = []
+        all_params: dict[str, list[Any]] = {}
+        for rid in run_ids:
+            r = self.get_run(rid)
+            if not r:
+                continue
+            item = self.summarize_run(r)
+            item["metrics"] = [m.model_dump() for m in self.get_metrics(rid)]
+            flat_cfg: dict[str, Any] = {
+                "operation": r.operation,
+                "driver": r.driver,
+                **{f"in.{k}": v for k, v in r.spec.get("inputs", {}).items()},
+                **{k: v for k, v in r.spec.get("hyperparams", {}).items() if not isinstance(v, (dict, list))},
+            }
+            item["flat_config"] = flat_cfg
+            for k in flat_cfg:
+                all_params.setdefault(k, [])
+            selected.append(item)
+
+        diff_keys: list[str] = []
+        same_keys: list[str] = []
+        for k in sorted(all_params.keys()):
+            vals = [json.dumps(it["flat_config"].get(k), sort_keys=True) for it in selected]
+            if len(set(vals)) > 1:
+                diff_keys.append(k)
+            else:
+                same_keys.append(k)
+
+        return {"runs": selected, "diff_keys": diff_keys, "same_keys": same_keys}
 
     def update_run(
         self,
@@ -246,6 +366,10 @@ class LatheRegistry:
         return RunRecord(
             id=row["id"],
             name=row["name"],
+            experiment=row["experiment"] if "experiment" in row.keys() else "default",
+            notes=row["notes"] if "notes" in row.keys() else "",
+            starred=bool(row["starred"]) if "starred" in row.keys() else False,
+            tags=json.loads(row["tags_json"]) if "tags_json" in row.keys() else [],
             operation=row["operation"],
             status=row["status"],
             driver=row["driver"],

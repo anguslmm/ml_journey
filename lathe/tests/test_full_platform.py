@@ -410,3 +410,103 @@ def test_nanochat_variants_muon_chat_sft_and_moe(tmp_path: Path) -> None:
         )
     )
     assert moe_run.status == "completed", moe_run.error
+
+
+def test_experiments_autodiff_sweep_and_arena(tmp_path: Path) -> None:
+    app = create_app(workspace=tmp_path)
+    client = TestClient(app)
+
+    reg = LatheRegistry(tmp_path / "lathe.sqlite3")
+    arts = reg.list_artifacts()
+    nc_arch = next(a for a in arts if a.name == "nanochat-d6-mini")
+    corpus = next(a for a in arts if a.subtype == "raw_corpus")
+    tok = next(a for a in arts if a.category.value == "Tokenizer")
+    runner = JobRunner(reg, workspace=tmp_path)
+
+    # Run two experiments in the same group differing ONLY in optimizer + learning_rate
+    r1 = runner.execute_sync(
+        JobSpec(
+            operation="pretrain",
+            name="opt-adamw",
+            experiment="muon-vs-adamw",
+            notes="baseline adamw",
+            inputs={"architecture": nc_arch.id, "dataset": corpus.id, "tokenizer": tok.id},
+            hyperparams={
+                "steps": 4,
+                "batch_size": 2,
+                "seq_len": 32,
+                "learning_rate": 5e-4,
+                "optimizer": "adamw",
+                "eval_every": 4,
+                "arch_override": {"d_model": 64, "n_layers": 2, "n_heads": 4, "n_kv_heads": 4, "d_ff": 128, "max_seq_len": 64},
+            },
+        )
+    )
+    r2 = runner.execute_sync(
+        JobSpec(
+            operation="pretrain",
+            name="opt-muon",
+            experiment="muon-vs-adamw",
+            notes="muon test",
+            inputs={"architecture": nc_arch.id, "dataset": corpus.id, "tokenizer": tok.id},
+            hyperparams={
+                "steps": 4,
+                "batch_size": 2,
+                "seq_len": 32,
+                "learning_rate": 1e-3,
+                "optimizer": "muon",
+                "eval_every": 4,
+                "arch_override": {"d_model": 64, "n_layers": 2, "n_heads": 4, "n_kv_heads": 4, "d_ff": 128, "max_seq_len": 64},
+            },
+        )
+    )
+    assert r1.status == "completed" and r2.status == "completed"
+
+    # 1. Experiment grouping & star/note patch
+    patched = client.patch(f"/api/runs/{r2.id}", json={"starred": True, "notes": "winner!"}).json()
+    assert patched["starred"] is True and patched["notes"] == "winner!"
+
+    exps = client.get("/api/experiments").json()
+    grp = next(e for e in exps if e["name"] == "muon-vs-adamw")
+    assert grp["run_count"] == 2
+
+    # 2. Auto-diff identifies ONLY the knobs that changed (learning_rate & optimizer)
+    cmp = client.post("/api/experiments/compare", json={"run_ids": [r1.id, r2.id]}).json()
+    assert "learning_rate" in cmp["diff_keys"]
+    assert "optimizer" in cmp["diff_keys"]
+    assert "steps" in cmp["same_keys"]
+
+    # 3. Side-by-side Checkpoint Arena (Model A vs Model B)
+    arena = client.post(
+        "/api/arena/compare",
+        json={
+            "model_a_id": r1.output_artifact_id,
+            "model_b_id": r2.output_artifact_id,
+            "prompts": ["Machine learning models"],
+            "use_chat_template": False,
+            "max_tokens": 8,
+        },
+    )
+    assert arena.status_code == 200, arena.text
+    assert len(arena.json()["rows"]) == 1
+    assert "text" in arena.json()["rows"][0]["a"] and "text" in arena.json()["rows"][0]["b"]
+
+    # 4. Sweep API queues multiple remote runs in one shot
+    sw = client.post(
+        "/api/jobs/sweep",
+        json={
+            "base_spec": {
+                "operation": "pretrain",
+                "name": "lr-sweep",
+                "experiment": "sweep-exp",
+                "inputs": {},
+                "hyperparams": {"steps": 10},
+                "compute": {"driver": "colab_worker"},
+            },
+            "sweep_param": "learning_rate",
+            "sweep_values": ["1e-4", "3e-4", "1e-3"],
+        },
+    )
+    assert sw.status_code == 200
+    assert len(sw.json()) == 3
+    assert [x["spec"]["hyperparams"]["learning_rate"] for x in sw.json()] == [1e-4, 3e-4, 1e-3]

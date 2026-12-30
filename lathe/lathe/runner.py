@@ -104,9 +104,10 @@ class JobRunner:
     def submit(self, spec: JobSpec) -> RunRecord:
         driver = str(spec.compute.get("driver", "local_mlx"))
         if driver in REMOTE_DRIVERS:
-            # Enqueue for a connected Google Colab / CUDA / Modal worker to poll & execute
             run = self.registry.create_run(
                 name=spec.name,
+                experiment=spec.experiment,
+                notes=spec.notes,
                 operation=spec.operation,
                 driver=driver,
                 spec=spec.model_dump(),
@@ -119,6 +120,8 @@ class JobRunner:
 
         run = self.registry.create_run(
             name=spec.name,
+            experiment=spec.experiment,
+            notes=spec.notes,
             operation=spec.operation,
             driver=driver,
             spec=spec.model_dump(),
@@ -129,11 +132,47 @@ class JobRunner:
         t.start()
         return run
 
+    def submit_sweep(self, specs: list[JobSpec]) -> list[RunRecord]:
+        """Queue a mini-sweep of runs in the same experiment and run local ones sequentially (Metal-safe)."""
+        if not specs:
+            return []
+        driver = str(specs[0].compute.get("driver", "local_mlx"))
+        if driver in REMOTE_DRIVERS:
+            return [self.submit(s) for s in specs]
+
+        created: list[tuple[RunRecord, JobSpec, threading.Event]] = []
+        for s in specs:
+            run = self.registry.create_run(
+                name=s.name,
+                experiment=s.experiment,
+                notes=s.notes,
+                operation=s.operation,
+                driver=driver,
+                spec=s.model_dump(),
+                status="queued",
+            )
+            ev = threading.Event()
+            self._cancel_flags[run.id] = ev
+            created.append((run, s, ev))
+
+        def _run_seq() -> None:
+            for run, s, ev in created:
+                if ev.is_set():
+                    self.registry.update_run(run.id, status="cancelled")
+                    self.publish_event(run.id, {"type": "done", "status": "cancelled"})
+                    continue
+                self._execute(run.id, s, ev)
+
+        threading.Thread(target=_run_seq, daemon=True).start()
+        return [r for r, _, _ in created]
+
     def execute_sync(self, spec: JobSpec) -> RunRecord:
         """Run a job synchronously (used by CLI `lathe run` and tests)."""
         driver = str(spec.compute.get("driver", "local_mlx"))
         run = self.registry.create_run(
             name=spec.name,
+            experiment=spec.experiment,
+            notes=spec.notes,
             operation=spec.operation,
             driver=driver,
             spec=spec.model_dump(),

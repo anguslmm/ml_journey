@@ -110,19 +110,19 @@ export default function WorkersView({ workers, onRefresh, onToast }: Props) {
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="border-b border-zinc-800 flex items-center gap-5">
             {(
               [
-                ['tailscale_private', 'Tailscale Private (Recommended)'],
-                ['tailscale_funnel', 'Tailscale Funnel (1-liner)'],
+                ['tailscale_private', 'Tailscale Private'],
+                ['tailscale_funnel', 'Tailscale Funnel'],
                 ['cloudflare', 'Cloudflare (Fallback)'],
               ] as const
             ).map(([k, lbl]) => (
               <button
                 key={k}
                 onClick={() => setConnMode(k)}
-                className={`px-2.5 py-1 rounded-md border cursor-pointer ${
-                  connMode === k ? 'bg-indigo-600 text-white border-indigo-500' : 'bg-zinc-950 text-zinc-300 border-zinc-800'
+                className={`pb-2 font-medium border-b-2 transition cursor-pointer ${
+                  connMode === k ? 'border-indigo-400 text-white' : 'border-transparent text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 {lbl}

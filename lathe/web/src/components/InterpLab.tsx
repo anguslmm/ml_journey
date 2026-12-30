@@ -140,24 +140,24 @@ export default function InterpLab({ initialArtifactId, artifacts, onRefresh, onR
           'VLM Patch Attribution: Shows which 4×4 image patches a Multimodal VLM attended to when answering a visual question.',
         ]}
       />
-      <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="font-semibold text-base">Interpretability Lab — Mechanistic &amp; Multimodal</h2>
-          <p className="text-zinc-400">Look inside real trained weights: Logit Lens, Attention Heads, Sparse Autoencoders + Live Steering, and VLM Patch Attribution.</p>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              ['logit', '1. Logit Lens & Attention'],
-              ['sae', `2. SAE & Live Steering (${saeWeights.length})`],
-              ['vlm', `3. VLM Patch Attribution (${vlmWeights.length})`],
-            ] as const
-          ).map(([k, lbl]) => (
-            <button key={k} onClick={() => setSubTab(k)} className={`px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${subTab === k ? 'bg-indigo-600 text-white border-indigo-500' : 'bg-zinc-950 text-zinc-300 border-zinc-800'}`}>
-              {lbl}
-            </button>
-          ))}
-        </div>
+      <div className="border-b border-zinc-800 flex items-center gap-6 overflow-x-auto whitespace-nowrap">
+        {(
+          [
+            ['logit', 'Logit Lens & Attention'],
+            ['sae', `SAE & Live Steering (${saeWeights.length})`],
+            ['vlm', `VLM Patch Attribution (${vlmWeights.length})`],
+          ] as const
+        ).map(([k, lbl]) => (
+          <button
+            key={k}
+            onClick={() => setSubTab(k)}
+            className={`pb-2.5 text-sm font-medium border-b-2 transition cursor-pointer ${
+              subTab === k ? 'border-indigo-400 text-white' : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {lbl}
+          </button>
+        ))}
       </div>
 
       {/* TAB 1: LOGIT LENS + ATTENTION */}
