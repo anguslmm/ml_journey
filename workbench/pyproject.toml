@@ -15,6 +15,10 @@ dependencies = [
     "datasets>=3.0",
     "safetensors>=0.4",
     "huggingface-hub>=0.26",
+    "numpy>=1.26",
+    "pillow>=10",
+    "diffusers>=0.31",
+    "accelerate>=1.0",
 ]
 
 [dependency-groups]
