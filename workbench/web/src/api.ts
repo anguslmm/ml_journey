@@ -131,6 +131,10 @@ export const api = {
   endpointRequests: (id: string) => call<any[]>("GET", `/api/endpoints/${id}/requests`),
   rateRequest: (id: string, rid: string, rating: number) => call<any>("POST", `/api/endpoints/${id}/requests/${rid}/rating`, { rating }),
   endpointToDataset: (id: string, only_good: boolean) => call<Block>("POST", `/api/endpoints/${id}/to-dataset`, { only_good }),
+  inspectOpen: (id: string) => call<any>("POST", `/api/inspect/${id}/open`),
+  inspectStatus: (id: string) => call<any>("GET", `/api/inspect/${id}`),
+  inspectClose: (id: string) => call<any>("POST", `/api/inspect/${id}/close`),
+  feature: (id: string, n: number) => call<any>("GET", `/api/blocks/${id}/features/${n}`),
   inspect: (id: string, what: string, body: Record<string, any>) => call<any>("POST", `/api/endpoints/${id}/inspect/${what}`, body),
   backends: () => call<Backend[]>("GET", "/api/backends"),
   addBackend: (kind: string, name: string, config: Record<string, any>) => call<Backend>("POST", "/api/backends", { kind, name, config }),
@@ -164,7 +168,8 @@ export function duration(sec: number | null | undefined): string {
   return `${(sec / 86400).toFixed(1)} days`;
 }
 
-export const TYPE_LABEL: Record<string, string> = {
+const LABELS: Record<string, string> = {
+  sae: "Features",
   dataset: "Dataset",
   tokenizer: "Tokenizer",
   architecture: "Architecture",
@@ -174,3 +179,7 @@ export const TYPE_LABEL: Record<string, string> = {
   report: "Report",
   endpoint: "Endpoint",
 };
+// Any type without a label still reads sensibly, so a new block type never breaks the app.
+export const TYPE_LABEL: Record<string, string> = new Proxy(LABELS, {
+  get: (o, k: string) => o[k] ?? (k.charAt(0).toUpperCase() + k.slice(1)),
+});

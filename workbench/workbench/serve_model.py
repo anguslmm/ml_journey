@@ -2,7 +2,7 @@
 
 Started by the control server for an endpoint block:
 
-    python -m workbench.serve_model --endpoint blk_abc --port 9001
+    python -m workbench.serve_model --block blk_abc --port 9001
 
 Every request is logged to requests.db in the endpoint's folder, which the control server
 reads for monitoring. The same process also answers the inspection requests used by the
@@ -78,26 +78,38 @@ class CompletionRequest(BaseModel):
     stream: bool = False
 
 
-def build_app(endpoint_id: str, home: Path | None = None) -> FastAPI:
+def log_folder(store: Store, block) -> Path:
+    """Endpoints keep their request log with them; a model opened only to look inside keeps it aside."""
+    if block.type == "endpoint":
+        return Path(block.path)
+    folder = store.home / "inspect" / block.id
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def build_app(block_id: str, home: Path | None = None) -> FastAPI:
     import torch
 
     store = Store(home)
-    ep = store.get_block(endpoint_id)
+    ep = store.get_block(block_id)
     if ep is None:
-        raise SystemExit(f"No endpoint {endpoint_id}")
-    model_block = store.get_block(ep.attrs["model_id"])
-    if model_block is None:
-        raise SystemExit("The endpoint's model was deleted.")
+        raise SystemExit(f"No block {block_id}")
+    if ep.type == "endpoint":
+        model_block = store.get_block(ep.attrs["model_id"])
+        if model_block is None:
+            raise SystemExit("The endpoint's model was deleted.")
+    else:
+        model_block = ep
     device = text.pick_device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     model, tok = text.load_model(model_block, store.get_block, device, trainable=False, attn="eager")
     model.eval()
-    log = RequestLog(Path(ep.path) / "requests.db")
+    log = RequestLog(log_folder(store, ep) / "requests.db")
     lock = threading.Lock()  # one generation at a time; a single model can't share its memory well
     name = ep.name
     defaults = ep.attrs
     app = FastAPI(title=name)
     app.state.model, app.state.tok, app.state.device, app.state.lock = model, tok, device, lock
-    app.state.model_block = model_block
+    app.state.model_block, app.state.store = model_block, store
 
     def limit(n: int | None) -> int:
         cap = int(defaults.get("max_new_tokens") or 256)
@@ -204,11 +216,11 @@ def build_app(endpoint_id: str, home: Path | None = None) -> FastAPI:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--block", required=True, help="An endpoint, or a model to open for inspection.")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--host", default="127.0.0.1")
     args = parser.parse_args()
-    uvicorn.run(build_app(args.endpoint), host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(build_app(args.block), host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { ArchitecturePanel, BlockPanel, StepPanel, UploadPanel } from "./Inspector";
 import { GraderPanel } from "./Panels";
+import InspectView from "./Inspect";
 import { statusLabel } from "./RunView";
 import ComputePanel from "./Compute";
 
@@ -21,7 +22,7 @@ type Selection =
   | null;
 
 const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
-const LIB_ORDER = ["dataset", "weights", "adapter", "architecture", "tokenizer", "report", "grader", "endpoint"];
+const LIB_ORDER = ["dataset", "weights", "adapter", "architecture", "tokenizer", "report", "sae", "grader", "endpoint"];
 
 // ---------------- graph nodes ----------------
 
@@ -91,6 +92,7 @@ function Workbench() {
 
   const refreshBlocks = useCallback(() => api.blocks().then(setBlocks), []);
   const [graderExample, setGraderExample] = useState("");
+  const [inspecting, setInspecting] = useState<Block | null>(null);
 
   useEffect(() => {
     refreshBlocks();
@@ -353,6 +355,7 @@ function Workbench() {
         onAdd={() => { const id = addBlockNode(selectedBlock.id); setSel({ kind: "node", id }); }}
         onUse={(u) => useBlock(u, selectedBlock.id)} onChanged={refreshBlocks}
         onSelectBlock={selectBlock}
+        onInspect={() => setInspecting(selectedBlock)}
         onMade={(b) => { refreshBlocks().then(() => setSel({ kind: "block", blockId: b.id })); }}
         onDeleted={() => {
           setGraph((g) => {
@@ -383,7 +386,9 @@ function Workbench() {
     inspector = <div className="panel"><h3>This block was deleted</h3><p className="note">Remove it from the workspace with the Delete key.</p></div>;
   }
 
-  const grouped = LIB_ORDER.map((t) => [t, blocks.filter((b) => b.type === t)] as const).filter(([, l]) => l.length);
+  // Known types in a sensible order, then any other type, so no block is ever hidden.
+  const types = [...LIB_ORDER, ...new Set(blocks.map((b) => b.type).filter((t) => !LIB_ORDER.includes(t)))];
+  const grouped = types.map((t) => [t, blocks.filter((b) => b.type === t)] as const).filter(([, l]) => l.length);
 
   return (
     <div className="shell">
@@ -456,6 +461,7 @@ function Workbench() {
       </main>
 
       <aside className="inspector" aria-live="polite">{inspector}</aside>
+      {inspecting && <InspectView block={inspecting} onClose={() => setInspecting(null)} />}
     </div>
   );
 }

@@ -6,10 +6,11 @@ import {
 } from "./api";
 import RunView from "./RunView";
 import { EndpointView, GraderCode, ReportView } from "./Panels";
+import { FeatureBrowser } from "./Inspect";
 
 // ---------------- blocks ----------------
 
-export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDeleted, onSelectBlock, onMade, extra }: {
+export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDeleted, onSelectBlock, onMade, onInspect, extra }: {
   block: Block;
   inWorkspace: boolean;
   onAdd: () => void;
@@ -18,6 +19,7 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
   onDeleted: () => void;
   onSelectBlock: (id: string) => void;
   onMade: (b: Block) => void;
+  onInspect: () => void;
   extra?: React.ReactNode;
 }) {
   const [uses, setUses] = useState<BlockUse[]>([]);
@@ -46,6 +48,8 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
       )}
       {!inWorkspace && <button className="primary" onClick={onAdd}>Add to workspace</button>}
       {extra}
+      {["weights", "adapter"].includes(block.type) && (block.family ?? "text") === "text" && <button onClick={onInspect}>Look inside</button>}
+      {block.type === "sae" && <FeatureBrowser block={block} />}
       {block.type === "report" && <ReportView block={block} onSelectBlock={onSelectBlock} />}
       {block.type === "grader" && <GraderCode block={block} />}
       {block.type === "endpoint" && <EndpointView block={block} onMadeDataset={onMade} />}

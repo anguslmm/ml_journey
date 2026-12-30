@@ -20,6 +20,7 @@ BLOCK_TYPES = {
     "grader": "Code that scores an answer",
     "report": "Scores, samples and charts",
     "endpoint": "A model running behind an API",
+    "sae": "Features found inside one layer of a model",
 }
 
 # Dataset formats, in plain English. A dataset block's attrs["format"] is one of these keys.
@@ -57,6 +58,12 @@ class Block:
             return f"{a.get('layers')} layers, width {a.get('width')}, no weights yet"
         if self.type == "adapter":
             return f"add-on for {a.get('base_name', 'its base model')}"
+        if self.type == "sae":
+            return f"{a.get('d_sae', 0):,} features from layer {a.get('layer')} of {a.get('model_name', 'a model')}"
+        if self.type == "report" and a.get("kind") == "eval":
+            return f"{a.get('summary', 'scores')}: {a.get('model_name')} on {a.get('data_name')}"
+        if self.type == "endpoint":
+            return f"serves {a.get('model_name', 'a model')}"
         if self.type == "report" and a.get("kind") == "samples":
             return f"{a.get('count', 'some')} sample(s) from one model"
         if self.type == "tokenizer":

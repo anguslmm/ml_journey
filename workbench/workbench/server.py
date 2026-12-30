@@ -311,6 +311,9 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
             return {"metrics": json.loads((folder / "metrics.json").read_text()), "examples": examples[:200]}
         if block.type == "grader":
             return {"code": (folder / "grader.py").read_text()}
+        if block.type == "sae":
+            feats = json.loads((folder / "features.json").read_text())
+            return {"features": [{**f, "examples": f["examples"][:1]} for f in feats]}
         files = sorted(p.name for p in Path(block.path).iterdir()) if block.path else []
         return {"files": files}
 
@@ -372,6 +375,46 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         block_id, path = store.new_block_dir()
         (path / "grader.py").write_text(body.code)
         return store.add_block("grader", body.name, None, {"lines": body.code.count("\n") + 1}, block_id=block_id).to_dict()
+
+    @app.get("/api/blocks/{block_id}/features/{feature}")
+    def sae_feature(block_id: str, feature: int):
+        b = block_or_404(block_id)
+        feats = json.loads((Path(b.path) / "features.json").read_text())
+        found = next((f for f in feats if f["id"] == feature), None)
+        if found is None:
+            raise HTTPException(404, f"Feature {feature} never fired on the text it was trained on.")
+        return found
+
+    # ---- looking inside: a model loaded in its own process ----
+
+    @app.post("/api/inspect/{block_id}/open")
+    def inspect_open(block_id: str):
+        b = block_or_404(block_id)
+        if b.type not in ("weights", "adapter", "endpoint"):
+            raise HTTPException(400, "Only models can be looked inside.")
+        if b.family not in (None, "text"):
+            raise HTTPException(400, "Looking inside works for text models so far.")
+        hosted.start(b)
+        return hosted.status(b)
+
+    @app.get("/api/inspect/{block_id}")
+    def inspect_status(block_id: str):
+        b = block_or_404(block_id)
+        st = hosted.status(b)
+        if st["state"] == "running":
+            try:
+                st["info"] = httpx.get(f"{st['url']}/inspect/info", timeout=5).json()
+            except httpx.HTTPError:
+                pass
+        st["saes"] = [x.to_dict() for x in store.list_blocks("sae") if x.attrs.get("model_id") == block_id]
+        return st
+
+    @app.post("/api/inspect/{block_id}/close")
+    def inspect_close(block_id: str):
+        b = block_or_404(block_id)
+        if b.type != "endpoint":
+            hosted.stop(b.id)
+        return {"ok": True}
 
     @app.get("/api/reports/compare")
     def compare_reports(data_id: str):

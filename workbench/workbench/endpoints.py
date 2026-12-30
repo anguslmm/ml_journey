@@ -33,11 +33,18 @@ class Endpoints:
         if self.status(block)["state"] in ("running", "starting"):
             return
         port = free_port()
-        log = open(Path(block.path) / "serve.log", "ab")
+        log = open(self.log_path(block), "ab")
         env = {**os.environ, "WORKBENCH_HOME": str(self.home), "PYTHONUNBUFFERED": "1"}
-        proc = subprocess.Popen([sys.executable, "-m", "workbench.serve_model", "--endpoint", block.id, "--port", str(port)],
+        proc = subprocess.Popen([sys.executable, "-m", "workbench.serve_model", "--block", block.id, "--port", str(port)],
                                 stdout=log, stderr=subprocess.STDOUT, env=env)
         self.procs[block.id] = (proc, port)
+
+    def log_path(self, block: Block) -> Path:
+        if block.type == "endpoint":
+            return Path(block.path) / "serve.log"
+        folder = self.home / "inspect" / block.id
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder / "serve.log"
 
     def stop(self, block_id: str) -> None:
         entry = self.procs.pop(block_id, None)
@@ -63,7 +70,7 @@ class Endpoints:
         proc, port = entry
         url = f"http://127.0.0.1:{port}"
         if proc.poll() is not None:
-            tail = log_tail(Path(block.path) / "serve.log", 8)
+            tail = log_tail(self.log_path(block), 8)
             last = next((l for l in reversed(tail.splitlines()) if l.strip()), "")
             return {"state": "failed", "url": None, "error": last[:400] or f"Stopped with exit code {proc.returncode}."}
         try:
