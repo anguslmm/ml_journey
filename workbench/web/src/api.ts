@@ -16,7 +16,7 @@ export type Choice = { value: any; label: string; help: string };
 export type Setting = {
   key: string;
   label: string;
-  kind: "choice" | "int" | "float" | "text" | "lines";
+  kind: "choice" | "int" | "float" | "text" | "lines" | "code";
   default: any;
   help: string;
   choices: Choice[];
@@ -33,6 +33,7 @@ export type Estimate = {
   memory_gb: number | null;
   seconds: number | null;
   tokens: number | null;
+  cost: number | null;
   assumptions: string[];
 };
 export type Plan = { summary: string; issues: Issue[]; estimate: Estimate; settings: Record<string, any>; outputs: string[]; ok: boolean };
@@ -60,6 +61,8 @@ export type Backend = {
   capabilities: string[];
   price_per_hour: number;
   notes: string[];
+  kind: string;
+  config: Record<string, any>;
 };
 export type BlockUse = { step: string; label: string; slot: string; slot_label: string; summary: string; reason: string | null };
 export type Workspace = { id: string; name: string; graph: Graph; updated_at: string };
@@ -67,7 +70,7 @@ export type Workspace = { id: string; name: string; graph: Graph; updated_at: st
 // The saved shape of a workspace graph.
 export type GraphNode =
   | { id: string; kind: "block"; blockId: string; x: number; y: number }
-  | { id: string; kind: "step"; step: string; settings: Record<string, any>; runId?: string; x: number; y: number };
+  | { id: string; kind: "step"; step: string; settings: Record<string, any>; runId?: string; backend?: string; x: number; y: number };
 export type GraphEdge = { id: string; source: string; target: string; slot: string };
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 
@@ -110,15 +113,21 @@ export const api = {
     call<Block>("POST", "/api/blocks/architecture", a),
   steps: () => call<StepInfo[]>("GET", "/api/steps"),
   describeStep: (kind: string, inputs: Record<string, string>) => call<StepInfo>("POST", `/api/steps/${kind}/describe`, inputs),
-  plan: (step: string, inputs: Record<string, string>, settings: Record<string, any>) =>
-    call<Plan>("POST", "/api/plan", { step, inputs, settings, backend: "local" }),
-  startRun: (step: string, inputs: Record<string, string>, settings: Record<string, any>) =>
-    call<Run>("POST", "/api/runs", { step, inputs, settings, backend: "local" }),
+  plan: (step: string, inputs: Record<string, string>, settings: Record<string, any>, backend = "local") =>
+    call<Plan>("POST", "/api/plan", { step, inputs, settings, backend }),
+  startRun: (step: string, inputs: Record<string, string>, settings: Record<string, any>, backend = "local") =>
+    call<Run>("POST", "/api/runs", { step, inputs, settings, backend }),
   runs: () => call<Run[]>("GET", "/api/runs"),
   run: (id: string) => call<Run>("GET", `/api/runs/${id}`),
   events: (id: string, after: number) => call<RunEvent[]>("GET", `/api/runs/${id}/events?after=${after}`),
   cancel: (id: string) => call<{ ok: boolean }>("POST", `/api/runs/${id}/cancel`),
   backends: () => call<Backend[]>("GET", "/api/backends"),
+  addBackend: (kind: string, name: string, config: Record<string, any>) => call<Backend>("POST", "/api/backends", { kind, name, config }),
+  updateBackend: (id: string, kind: string, name: string, config: Record<string, any>) =>
+    call<Backend>("PUT", `/api/backends/${id}`, { kind, name, config }),
+  deleteBackend: (id: string) => call<{ ok: boolean }>("DELETE", `/api/backends/${id}`),
+  testBackend: (id: string) => call<Backend>("POST", `/api/backends/${id}/test`),
+  runpodGpus: (api_key: string) => call<{ id: string; name: string; memory_gb: number; price: number }[]>("POST", "/api/runpod/gpus", { api_key }),
   workspaces: () => call<{ id: string; name: string; updated_at: string }[]>("GET", "/api/workspaces"),
   workspace: (id: string) => call<Workspace>("GET", `/api/workspaces/${id}`),
   createWorkspace: (name: string, graph: Graph) => call<Workspace>("POST", "/api/workspaces", { name, graph }),

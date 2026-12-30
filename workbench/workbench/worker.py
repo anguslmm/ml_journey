@@ -9,10 +9,13 @@ the same code works on this computer, over SSH, or on a rented GPU.
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
+import tarfile
 import threading
 import time
 import traceback
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -73,8 +76,75 @@ def plain_error(e: BaseException) -> str:
     return msg if len(msg) < 600 else msg[:600] + "..."
 
 
-def run(run_id: str, server: str) -> int:
+def best_device() -> str:
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+class BlockFiles:
+    """Gets block files where a step can read them.
+
+    On the server's own computer, blocks are read in place. Elsewhere (remote=True) they are
+    downloaded once into a cache, and blocks a run makes are written locally, then uploaded.
+    """
+
+    def __init__(self, client: httpx.Client, remote: bool, cache: Path):
+        self.client = client
+        self.remote = remote
+        self.cache = cache
+        self.outputs: list[Block] = []
+
+    def localize(self, b: Block) -> Block:
+        if not self.remote:
+            return b
+        dest = self.cache / "blocks" / b.id
+        if not (dest / ".complete").exists():
+            shutil.rmtree(dest, ignore_errors=True)
+            dest.mkdir(parents=True)
+            tmp = dest.with_suffix(".tar")
+            with self.client.stream("GET", f"/api/worker/blocks/{b.id}/archive", timeout=None) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_bytes(1 << 20):
+                        f.write(chunk)
+            with tarfile.open(tmp) as t:
+                t.extractall(dest, filter="data")
+            tmp.unlink()
+            (dest / ".complete").touch()
+        b.path = str(dest)
+        return b
+
+    def made(self, b: Block) -> Block:
+        if self.remote:
+            dest = self.cache / "out" / b.id
+            dest.mkdir(parents=True, exist_ok=True)
+            b.path = str(dest)
+        self.outputs.append(b)
+        return b
+
+    def upload(self, on_progress) -> None:
+        if not self.remote:
+            return
+        for b in self.outputs:
+            on_progress(f"Uploading {b.name}.")
+            tmp = Path(b.path).with_suffix(".tar")
+            with tarfile.open(tmp, "w") as t:
+                for f in sorted(Path(b.path).rglob("*")):
+                    if f.is_file():
+                        t.add(f, arcname=str(f.relative_to(b.path)))
+            with open(tmp, "rb") as f:
+                self.client.post(f"/api/worker/blocks/{b.id}/archive", content=f, timeout=None).raise_for_status()
+            tmp.unlink()
+
+
+def run(run_id: str, server: str, remote: bool = False, cache: Path | None = None) -> int:
     client = httpx.Client(base_url=server, timeout=60)
+    files = BlockFiles(client, remote, cache or Path.home() / ".workbench-remote" / "cache")
     info = client.get(f"/api/worker/runs/{run_id}").raise_for_status().json()
     run_info, backend = info["run"], info["backend"]
     step = STEPS[run_info["step"]]
@@ -86,17 +156,20 @@ def run(run_id: str, server: str) -> int:
 
     def new_block(type: str, name: str, family: str | None = None, attrs: dict | None = None, source: dict | None = None) -> Block:
         body = {"type": type, "name": name, "family": family, "attrs": attrs or {}, "source": source}
-        return _block(client.post(f"/api/worker/runs/{run_id}/blocks", json=body).raise_for_status().json())
+        return files.made(_block(client.post(f"/api/worker/runs/{run_id}/blocks", json=body).raise_for_status().json()))
 
     def get_block(block_id: str) -> Block:
-        return _block(client.get(f"/api/worker/blocks/{block_id}").raise_for_status().json())
+        return files.localize(_block(client.get(f"/api/worker/blocks/{block_id}").raise_for_status().json()))
 
     def update_block(block_id: str, attrs: dict) -> None:
         client.patch(f"/api/worker/blocks/{block_id}", json={"attrs": attrs}).raise_for_status()
 
+    set_status("running")
+    if remote:
+        reporter.emit("stage", {"name": "Copying inputs to this machine"})
     ctx = RunContext(
         run_id=run_id,
-        inputs={slot: _block(b) for slot, b in info["inputs"].items()},
+        inputs={slot: files.localize(_block(b)) for slot, b in info["inputs"].items()},
         settings=run_info["settings"],
         workdir="",
         emit=reporter.emit,
@@ -105,12 +178,12 @@ def run(run_id: str, server: str) -> int:
     )
     ctx.update_block = update_block
     ctx.get_block = get_block  # type: ignore[attr-defined]
-    ctx.device = backend["device"]  # type: ignore[attr-defined]
+    ctx.device = best_device()  # type: ignore[attr-defined]
 
-    set_status("running")
-    ctx.log(f"Running {step.label} on {backend['name']} ({backend['device_name']}).")
+    ctx.log(f"Running {step.label} on {backend['name']} ({ctx.device}).")
     try:
         step.run(ctx)
+        files.upload(ctx.log)
     except StopRequested:
         ctx.log("Stopped.")
         set_status("cancelled")
@@ -127,8 +200,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", required=True)
     parser.add_argument("--server", required=True)
+    parser.add_argument("--remote", action="store_true", help="Copy blocks to and from the server")
+    parser.add_argument("--cache", type=Path, default=None)
     args = parser.parse_args()
-    sys.exit(run(args.run, args.server))
+    sys.exit(run(args.run, args.server, args.remote, args.cache))
 
 
 if __name__ == "__main__":

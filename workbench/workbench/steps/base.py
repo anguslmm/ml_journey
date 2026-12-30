@@ -37,7 +37,7 @@ class Choice:
 class Setting:
     key: str
     label: str
-    kind: str  # "choice" | "int" | "float" | "text" | "lines"
+    kind: str  # "choice" | "int" | "float" | "text" | "lines" | "code"
     default: Any
     help: str
     choices: list[Choice] = field(default_factory=list)
@@ -62,6 +62,7 @@ class Estimate:
     memory_gb: float | None = None
     seconds: float | None = None
     tokens: int | None = None
+    cost: float | None = None  # dollars, for rented machines
     assumptions: list[str] = field(default_factory=list)
 
 

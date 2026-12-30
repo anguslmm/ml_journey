@@ -31,6 +31,11 @@ class BackendInfo:
 
 class Backend:
     id: str = ""
+    kind: str = ""
+    # Set by the server: report(run_id, message) adds a line to a run's log, and
+    # fail(run_id, message) marks a run failed if it hasn't finished.
+    report = staticmethod(lambda run_id, message: None)
+    fail = staticmethod(lambda run_id, message: None)
 
     def info(self) -> BackendInfo:
         raise NotImplementedError
@@ -43,3 +48,15 @@ class Backend:
 
     def is_alive(self, run_id: str) -> bool:
         raise NotImplementedError
+
+    def wait(self, run_id: str) -> tuple[int | None, str]:
+        """Block until the run's process ends. Returns its exit code and the end of its log."""
+        raise NotImplementedError
+
+    def test(self) -> BackendInfo:
+        """Check the backend can be reached, refreshing anything cached. Raises with a reason if not."""
+        return self.info()
+
+    def public_config(self) -> dict[str, Any]:
+        """Settings safe to show in the app (no secrets)."""
+        return {}

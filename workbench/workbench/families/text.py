@@ -496,6 +496,10 @@ def train_tokenizer(ctx) -> None:
     )
     fast.save_pretrained(out.path)
     sample = row_text(rows[0])[:120]
-    pieces = fast.tokenize(sample)
+    # Byte-level pieces mark a leading space with Ġ and a new line with Ċ; show those plainly.
+    pieces = [p.replace("Ġ", "␣").replace("Ċ", "↵") for p in fast.tokenize(sample)]
     ctx.emit("sample", {"step": 0, "samples": [{"prompt": sample, "output": " | ".join(pieces[:40])}]})
     ctx.log(f"Learned {len(fast):,} pieces.")
+    if len(fast) < int(s["vocab_size"]) * 0.9:
+        ctx.log(f"You asked for {int(s['vocab_size']):,}, but this text only had {len(fast):,} pieces worth "
+                "learning: every common combination is already covered.")

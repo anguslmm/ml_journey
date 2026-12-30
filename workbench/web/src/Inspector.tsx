@@ -116,19 +116,22 @@ function blockFacts(b: Block): [string, string][] {
 
 // ---------------- steps ----------------
 
-export function StepPanel({ step, inputs, settings, runId, blocks, backend, onSetting, onPickInput, onRun, onSelectBlock, onRunChanged }: {
+export function StepPanel({ step, inputs, settings, runId, blocks, backends, backendId, onBackend, onSetting, onPickInput, onRun, onSelectBlock, onRunChanged }: {
   step: StepInfo;
   inputs: Record<string, string>;
   settings: Record<string, any>;
   runId?: string;
   blocks: Block[];
-  backend: Backend | null;
+  backends: Backend[];
+  backendId: string;
+  onBackend: (id: string) => void;
   onSetting: (key: string, value: any) => void;
   onPickInput: (slot: string, blockId: string | null) => void;
   onRun: (plan: Plan) => Promise<void>;
   onSelectBlock: (id: string) => void;
   onRunChanged: (r: Run) => void;
 }) {
+  const backend = backends.find((b) => b.id === backendId) ?? backends[0] ?? null;
   const [described, setDescribed] = useState<StepInfo>(step);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
@@ -151,10 +154,10 @@ export function StepPanel({ step, inputs, settings, runId, blocks, backend, onSe
 
   useEffect(() => {
     const t = setTimeout(() => {
-      api.plan(step.kind, inputs, settings).then((p) => { setPlan(p); setPlanError(null); }).catch((e) => setPlanError(e.message));
+      api.plan(step.kind, inputs, settings, backend?.id ?? "local").then((p) => { setPlan(p); setPlanError(null); }).catch((e) => setPlanError(e.message));
     }, 250);
     return () => clearTimeout(t);
-  }, [step.kind, inputsKey, settingsKey]);
+  }, [step.kind, inputsKey, settingsKey, backend?.id, backend?.device_name]);
 
   const issuesFor = (where: string) => plan?.issues.filter((i) => i.where === where) ?? [];
   const general = plan?.issues.filter((i) => !i.where || !(described.settings.some((s) => s.key === i.where) || described.slots.some((s) => s.name === i.where))) ?? [];
@@ -205,6 +208,18 @@ export function StepPanel({ step, inputs, settings, runId, blocks, backend, onSe
       {advanced && extra.map((s) => <SettingField key={s.key} s={s} value={value(s)} onChange={(v) => onSetting(s.key, v)} issues={issuesFor(s.key)} />)}
 
       <section className="plan">
+        {backends.length > 1 && (
+          <div className="field">
+            <label htmlFor="run-on">Run on</label>
+            <select id="run-on" value={backend?.id ?? "local"} onChange={(e) => onBackend(e.target.value)}>
+              {backends.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}: {b.device_name}, {Math.round(b.memory_gb)} GB{b.price_per_hour ? `, $${b.price_per_hour.toFixed(2)}/hr` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         {planError && <div className="issue error">{planError}</div>}
         {plan && (
           <>
@@ -245,6 +260,20 @@ function SettingField({ s, value, onChange, issues }: { s: Setting; value: any; 
           </button>
         ))}
       </div>
+    );
+  } else if (s.kind === "code") {
+    control = (
+      <textarea id={id} className="code" rows={18} spellCheck={false} value={value ?? ""}
+        onKeyDown={(e) => {
+          if (e.key === "Tab") {
+            e.preventDefault();
+            const t = e.currentTarget;
+            const { selectionStart: a, selectionEnd: b } = t;
+            onChange(t.value.slice(0, a) + "    " + t.value.slice(b));
+            requestAnimationFrame(() => { t.selectionStart = t.selectionEnd = a + 4; });
+          }
+        }}
+        onChange={(e) => onChange(e.target.value)} />
     );
   } else if (s.kind === "lines") {
     control = (
@@ -297,6 +326,7 @@ function EstimateView({ plan, backend }: { plan: Plan; backend: Backend | null }
         )}
         {e.tokens != null && <div><dt>Tokens to read</dt><dd>{human(e.tokens)}</dd></div>}
         {e.seconds != null && <div><dt>Rough time</dt><dd>{duration(e.seconds)}</dd></div>}
+        {e.cost != null && <div><dt>Rough cost</dt><dd>${e.cost.toFixed(2)}</dd></div>}
         {e.memory_gb != null && backend && (
           <div><dt>Memory</dt><dd>about {e.memory_gb < 1 ? e.memory_gb.toFixed(1) : Math.round(e.memory_gb)} GB of {Math.round(backend.memory_gb)} GB</dd></div>
         )}

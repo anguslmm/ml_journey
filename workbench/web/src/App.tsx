@@ -10,11 +10,13 @@ import {
 } from "./api";
 import { ArchitecturePanel, BlockPanel, StepPanel, UploadPanel } from "./Inspector";
 import { statusLabel } from "./RunView";
+import ComputePanel from "./Compute";
 
 type Selection =
   | { kind: "node"; id: string }
   | { kind: "block"; blockId: string }
   | { kind: "new"; what: "architecture" | "upload" }
+  | { kind: "compute" }
   | null;
 
 const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
@@ -73,7 +75,9 @@ export default function App() {
 function Workbench() {
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [steps, setSteps] = useState<StepInfo[]>([]);
-  const [backend, setBackend] = useState<Backend | null>(null);
+  const [backends, setBackends] = useState<Backend[]>([]);
+  const backend = backends[0] ?? null;
+  const refreshBackends = useCallback(() => api.backends().then(setBackends), []);
   const [ws, setWs] = useState<{ id: string; name: string } | null>(null);
   const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] });
   const [runs, setRuns] = useState<Record<string, Run>>({});
@@ -89,7 +93,7 @@ function Workbench() {
   useEffect(() => {
     refreshBlocks();
     api.steps().then(setSteps);
-    api.backends().then((b) => setBackend(b[0] ?? null));
+    refreshBackends();
     (async () => {
       const list = await api.workspaces();
       const w = list.length ? await api.workspace(list[0].id) : await api.createWorkspace("My workspace", { nodes: [], edges: [] });
@@ -165,7 +169,7 @@ function Workbench() {
       run.outputs.forEach((blockId, i) => {
         if (nodes.some((n) => n.kind === "block" && n.blockId === blockId)) return;
         const id = uid("n");
-        nodes.push({ id, kind: "block", blockId, x: stepNode.x + 300, y: stepNode.y + i * 110 });
+        nodes.push({ id, kind: "block", blockId, ...clear(nodes, { x: stepNode.x + 300, y: stepNode.y + i * 110 }) });
         edges.push({ id: uid("e"), source: stepNode.id, target: id, slot: "out" });
       });
       return nodes.length === g.nodes.length ? g : { nodes, edges };
@@ -195,7 +199,7 @@ function Workbench() {
           src = { id: uid("n"), kind: "block", blockId: wire.blockId, ...freeSpot(g, 40) };
           nodes.push(src);
         }
-        pos = { x: src.x + 300, y: src.y };
+        pos = clear(nodes, { x: src.x + 300, y: src.y });
         edges.push({ id: uid("e"), source: src.id, target: id, slot: wire.slot });
       }
       nodes.push({ id, kind: "step", step: kind, settings: {}, x: pos.x, y: pos.y });
@@ -316,7 +320,7 @@ function Workbench() {
       const nodes = [...g.nodes];
       if (!src) {
         const slotIdx = stepByKind[(step as any).step]?.slots.findIndex((s) => s.name === slot) ?? 0;
-        src = { id: uid("n"), kind: "block", blockId, x: step.x - 300, y: step.y + slotIdx * 110 };
+        src = { id: uid("n"), kind: "block", blockId, ...clear(nodes, { x: step.x - 300, y: step.y + slotIdx * 110 }) };
         nodes.push(src);
       }
       const edges = [...g.edges.filter((e) => !(e.target === stepNodeId && e.slot === slot)), { id: uid("e"), source: src.id, target: stepNodeId, slot }];
@@ -327,7 +331,9 @@ function Workbench() {
   const useBlock = (u: BlockUse, blockId: string) => addStepNode(u.step, { slot: u.slot, blockId });
 
   let inspector: React.ReactNode = <Welcome hasBlocks={blocks.length > 0} />;
-  if (sel?.kind === "new" && sel.what === "architecture") {
+  if (sel?.kind === "compute") {
+    inspector = <ComputePanel backends={backends} onChanged={refreshBackends} />;
+  } else if (sel?.kind === "new" && sel.what === "architecture") {
     inspector = <ArchitecturePanel onMade={(b) => { refreshBlocks(); addBlockNode(b.id); setSel({ kind: "block", blockId: b.id }); }} />;
   } else if (sel?.kind === "new" && sel.what === "upload") {
     inspector = <UploadPanel onMade={(b) => { refreshBlocks(); addBlockNode(b.id); setSel({ kind: "block", blockId: b.id }); }} />;
@@ -350,11 +356,12 @@ function Workbench() {
     const node = selectedNode;
     inspector = (
       <StepPanel key={node.id} step={stepByKind[node.step]} inputs={inputsOf(node.id)} settings={node.settings}
-        runId={node.runId} blocks={blocks} backend={backend}
+        runId={node.runId} blocks={blocks} backends={backends} backendId={node.backend ?? "local"}
+        onBackend={(id) => updateStep(node.id, (n) => ({ ...n, backend: id }))}
         onSetting={(k, v) => updateStep(node.id, (n) => ({ ...n, settings: { ...n.settings, [k]: v } }))}
         onPickInput={(slot, b) => pickInput(node.id, slot, b)}
         onRun={async (plan) => {
-          const run = await api.startRun(node.step, inputsOf(node.id), plan.settings);
+          const run = await api.startRun(node.step, inputsOf(node.id), plan.settings, node.backend ?? "local");
           setRuns((r) => ({ ...r, [run.id]: run }));
           updateStep(node.id, (n) => ({ ...n, runId: run.id }));
         }}
@@ -380,6 +387,7 @@ function Workbench() {
             {backend.name}: {backend.device_name}, {Math.round(backend.memory_gb)} GB usable
           </span>
         )}
+        <button onClick={() => setSel({ kind: "compute" })}>Compute{backends.length > 1 ? ` (${backends.length})` : ""}</button>
       </header>
 
       <aside className="library">
@@ -453,6 +461,14 @@ function Welcome({ hasBlocks }: { hasBlocks: boolean }) {
       {!hasBlocks && <p className="note">Your library is empty. Start with Upload data or Import from Hugging Face on the left.</p>}
     </div>
   );
+}
+
+// Move a position down until it doesn't overlap another node.
+function clear(g: Graph | GraphNode[], p: { x: number; y: number }): { x: number; y: number } {
+  const nodes = Array.isArray(g) ? g : g.nodes;
+  let y = p.y;
+  while (nodes.some((n) => Math.abs(n.x - p.x) < 200 && Math.abs(n.y - y) < 100)) y += 120;
+  return { x: p.x, y };
 }
 
 function freeSpot(g: Graph, x: number): { x: number; y: number } {

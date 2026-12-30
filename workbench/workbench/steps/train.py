@@ -193,6 +193,11 @@ class Train(Step):
                 "Memory counts 32-bit weights, Adam optimiser state and a rough activation size.",
                 "Token counts assume about 4 characters per token.",
             ]
+            if backend.price_per_hour:
+                est.cost = round(backend.price_per_hour * (est.seconds + 600) / 3600, 2)
+                est.assumptions.append(
+                    f"Cost is at ${backend.price_per_hour:.2f} an hour, including about 10 minutes to start the "
+                    "machine and install packages.")
             if est.memory_gb > backend.memory_gb:
                 fixes = "Try an adapter, a smaller batch or a shorter context." if not lora else "Try a smaller batch or a shorter context."
                 issues.append(Issue("error", f"Needs about {est.memory_gb:.0f} GB, but {backend.name} has about "

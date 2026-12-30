@@ -33,6 +33,9 @@ create table if not exists events (
     data text not null, at text not null
 );
 create index if not exists events_run on events(run_id, id);
+create table if not exists backends (
+    id text primary key, kind text not null, name text not null, config text not null, created_at text not null
+);
 create table if not exists workspaces (
     id text primary key, name text not null, graph text not null, updated_at text not null
 );
@@ -204,6 +207,31 @@ class Store:
         if kinds:
             out = [e for e in out if e["kind"] in kinds]
         return out
+
+    # ---- saved compute backends ----
+
+    def save_backend(self, kind: str, name: str, config: dict, backend_id: str | None = None) -> dict:
+        backend_id = backend_id or new_id("be")
+        self._exec(
+            "insert into backends values (?,?,?,?,?) on conflict(id) do update set "
+            "name=excluded.name, config=excluded.config",
+            (backend_id, kind, name, json.dumps(config), now()),
+        )
+        return self.get_backend(backend_id)  # type: ignore[return-value]
+
+    def get_backend(self, backend_id: str) -> dict | None:
+        rows = self._query("select * from backends where id=?", (backend_id,))
+        if not rows:
+            return None
+        r = rows[0]
+        return {"id": r["id"], "kind": r["kind"], "name": r["name"], "config": json.loads(r["config"])}
+
+    def list_backends(self) -> list[dict]:
+        rows = self._query("select id from backends order by created_at")
+        return [self.get_backend(r["id"]) for r in rows]  # type: ignore[misc]
+
+    def delete_backend(self, backend_id: str) -> None:
+        self._exec("delete from backends where id=?", (backend_id,))
 
     # ---- workspaces ----
 

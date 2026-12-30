@@ -9,17 +9,24 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
+import tarfile
+import tempfile
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .backends.base import Backend
 from .backends.local import LocalBackend
+from .backends.remote import SSHBackend
+from .backends.runpod import KNOWN_GPUS, RunPodAPI, RunPodBackend
 from .blocks import BLOCK_TYPES, DATASET_FORMATS, Block
 from .families import text
 from .families.text_data import FormatError, preview, read_upload, write_dataset
@@ -27,6 +34,8 @@ from .steps import STEPS
 from .store import Store
 
 WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+PACKAGE_DIR = Path(__file__).resolve().parent
+BACKEND_KINDS = {"ssh": SSHBackend, "runpod": RunPodBackend}
 
 
 class PlanRequest(BaseModel):
@@ -75,10 +84,66 @@ class AttrsBody(BaseModel):
     attrs: dict[str, Any]
 
 
+class BackendBody(BaseModel):
+    kind: str
+    name: str
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class KeyBody(BaseModel):
+    api_key: str
+
+
 def create_app(home: Path | None = None, server_url: str | None = None, backends: dict[str, Backend] | None = None) -> FastAPI:
     store = Store(home)
     backends = backends or {"local": LocalBackend(store.home)}
     stop_requests: set[str] = set()
+
+    def report(run_id: str, message: str) -> None:
+        store.add_event(run_id, "log", {"message": message})
+
+    def fail(run_id: str, message: str) -> None:
+        run = store.get_run(run_id)
+        if run and run["status"] in ("queued", "running"):
+            store.set_run_status(run_id, "failed", message)
+            for block_id in run["outputs"]:
+                store.delete_block(block_id)
+            store.add_event(run_id, "status", {"status": "failed", "error": message})
+
+    def wire(b: Backend) -> Backend:
+        b.report = report
+        b.fail = fail
+        return b
+
+    def make_backend(rec: dict) -> Backend:
+        cls = BACKEND_KINDS[rec["kind"]]
+        return wire(cls(rec["id"], rec["name"], rec["config"], store.home,
+                        save=lambda config, rid=rec["id"], kind=rec["kind"], name=rec["name"]: store.save_backend(kind, name, config, rid)))
+
+    for b in backends.values():
+        wire(b)
+    for rec in store.list_backends():
+        if rec["kind"] in BACKEND_KINDS:
+            backends[rec["id"]] = make_backend(rec)
+
+    def watch(run_id: str, backend: Backend) -> None:
+        """If a worker's process ends without reporting how the run went, say so on the run."""
+        code, tail = backend.wait(run_id)
+        run = store.get_run(run_id)
+        if run and run["status"] in ("queued", "running"):
+            last = next((l for l in reversed(tail.splitlines()) if l.strip()), "")
+            if run_id in stop_requests:
+                store.set_run_status(run_id, "cancelled")
+                for block_id in run["outputs"]:
+                    store.delete_block(block_id)
+                store.add_event(run_id, "status", {"status": "cancelled", "error": None})
+            else:
+                fail(run_id, f"The worker stopped unexpectedly (exit code {code}). Last output: {last[:300]}" if last
+                     else f"The worker stopped unexpectedly (exit code {code}).")
+            if tail:
+                report(run_id, tail)
+        stop_requests.discard(run_id)
+
     app = FastAPI(title="Workbench")
     app.state.store = store
     app.state.backends = backends
@@ -111,9 +176,56 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
     def meta():
         return {"block_types": BLOCK_TYPES, "dataset_formats": DATASET_FORMATS}
 
+    def backend_dict(b: Backend) -> dict:
+        return {**b.info().to_dict(), "kind": b.kind or "local", "config": b.public_config()}
+
     @app.get("/api/backends")
     def list_backends():
-        return [b.info().to_dict() for b in backends.values()]
+        return [backend_dict(b) for b in backends.values()]
+
+    @app.post("/api/backends")
+    def add_backend(body: BackendBody):
+        if body.kind not in BACKEND_KINDS:
+            raise HTTPException(400, f"Unknown kind of compute {body.kind!r}.")
+        if body.kind == "ssh" and not body.config.get("host"):
+            raise HTTPException(400, "Enter the machine's address.")
+        rec = store.save_backend(body.kind, body.name or body.config.get("host") or body.kind, body.config)
+        backends[rec["id"]] = make_backend(rec)
+        return backend_dict(backends[rec["id"]])
+
+    @app.put("/api/backends/{backend_id}")
+    def update_backend(backend_id: str, body: BackendBody):
+        rec = store.get_backend(backend_id)
+        if rec is None:
+            raise HTTPException(404, "No such compute")
+        config = {**rec["config"], **{k: v for k, v in body.config.items() if v not in (None, "")}}
+        rec = store.save_backend(rec["kind"], body.name or rec["name"], config, backend_id)
+        backends[backend_id] = make_backend(rec)
+        return backend_dict(backends[backend_id])
+
+    @app.delete("/api/backends/{backend_id}")
+    def delete_backend(backend_id: str):
+        if backend_id == "local":
+            raise HTTPException(400, "This computer can't be removed.")
+        store.delete_backend(backend_id)
+        backends.pop(backend_id, None)
+        return {"ok": True}
+
+    @app.post("/api/backends/{backend_id}/test")
+    def test_backend(backend_id: str):
+        b = backend_or_400(backend_id)
+        try:
+            b.test()
+        except Exception as e:
+            raise HTTPException(400, str(e)) from e
+        return backend_dict(b)
+
+    @app.post("/api/runpod/gpus")
+    def runpod_gpus(body: KeyBody):
+        try:
+            return RunPodAPI(body.api_key).gpu_types() or KNOWN_GPUS
+        except Exception as e:
+            raise HTTPException(400, str(e)) from e
 
     @app.get("/api/steps")
     def list_steps():
@@ -228,7 +340,9 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
             raise HTTPException(400, {"message": "This step can't run yet.", "plan": p.to_dict()})
         run = store.create_run(step.kind, req.inputs, p.settings, req.backend)
         store.add_event(run["id"], "plan", p.to_dict())
-        backend_or_400(req.backend).launch(run["id"], app.state.server_url)
+        backend = backend_or_400(req.backend)
+        backend.launch(run["id"], app.state.server_url)
+        threading.Thread(target=watch, args=(run["id"], backend), daemon=True).start()
         return store.get_run(run["id"])
 
     @app.get("/api/runs")
@@ -252,6 +366,10 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         if run["status"] in ("queued", "running"):
             stop_requests.add(run_id)
             store.add_event(run_id, "log", {"message": "Stop requested."})
+            backend = backends.get(run["backend"])
+            # A worker that hasn't started yet can't hear the request, so stop its setup directly.
+            if backend is not None and run["status"] == "queued":
+                backend.cancel(run_id)
         return {"ok": True}
 
     # ---- workspaces ----
@@ -323,6 +441,44 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         block = store.add_block(body.type, body.name, body.family, body.attrs, source)
         store.add_run_output(run_id, block.id)
         return block.to_dict()
+
+    @app.get("/api/worker/package")
+    def worker_package():
+        """The worker's code, for remote machines to fetch through their tunnel."""
+        tmp = tempfile.NamedTemporaryFile(suffix=".tar", delete=False)
+        with tarfile.open(fileobj=tmp, mode="w") as t:
+            t.add(PACKAGE_DIR, arcname="workbench", filter=lambda ti: None if "__pycache__" in ti.name else ti)
+        tmp.close()
+        return FileResponse(tmp.name, media_type="application/x-tar", background=BackgroundTask(os.unlink, tmp.name))
+
+    @app.get("/api/worker/blocks/{block_id}/archive")
+    def block_archive(block_id: str):
+        block = block_or_404(block_id)
+        tmp = tempfile.NamedTemporaryFile(suffix=".tar", delete=False, dir=store.home)
+        with tarfile.open(fileobj=tmp, mode="w") as t:
+            folder = Path(block.path)
+            for f in sorted(folder.rglob("*")):
+                if f.is_file() and ".cache" not in f.parts:
+                    t.add(f, arcname=str(f.relative_to(folder)))
+        tmp.close()
+        return FileResponse(tmp.name, media_type="application/x-tar", background=BackgroundTask(os.unlink, tmp.name))
+
+    @app.post("/api/worker/blocks/{block_id}/archive")
+    async def receive_block_archive(block_id: str, request: Request):
+        block = block_or_404(block_id)
+        tmp = tempfile.NamedTemporaryFile(suffix=".tar", delete=False, dir=store.home)
+        try:
+            async for chunk in request.stream():
+                tmp.write(chunk)
+            tmp.close()
+            dest = Path(block.path)
+            shutil.rmtree(dest, ignore_errors=True)
+            dest.mkdir(parents=True)
+            with tarfile.open(tmp.name) as t:
+                t.extractall(dest, filter="data")
+        finally:
+            os.unlink(tmp.name)
+        return {"ok": True}
 
     @app.patch("/api/worker/blocks/{block_id}")
     def worker_patch_block(block_id: str, body: AttrsBody):

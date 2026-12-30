@@ -78,8 +78,16 @@ def detect() -> BackendInfo:
     )
 
 
+def log_tail(path: Path, lines: int = 15) -> str:
+    try:
+        return "\n".join(path.read_text(errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
 class LocalBackend(Backend):
     id = "local"
+    kind = "local"
 
     def __init__(self, home: Path):
         self.home = home
@@ -105,3 +113,8 @@ class LocalBackend(Backend):
     def is_alive(self, run_id: str) -> bool:
         proc = self.procs.get(run_id)
         return proc is not None and proc.poll() is None
+
+    def wait(self, run_id: str) -> tuple[int | None, str]:
+        proc = self.procs.get(run_id)
+        code = proc.wait() if proc else None
+        return code, log_tail(self.home / "runs" / run_id / "worker.log")
