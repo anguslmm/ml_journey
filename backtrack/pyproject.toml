@@ -1,0 +1,20 @@
+[project]
+name = "backtrack"
+version = "0.1.0"
+description = "Can a frozen reasoning model's internal error signals be turned into accuracy gains by rolling back and retrying?"
+requires-python = ">=3.12"
+dependencies = [
+    "torch>=2.5",
+    "transformers>=4.51",
+    "datasets>=3.0",
+    "math-verify[antlr4_13_2]>=0.7",
+]
+
+[project.optional-dependencies]
+# Fast generation: vLLM on an NVIDIA GPU, MLX on an Apple silicon Mac. Without either, plain transformers is used.
+gpu = ["vllm>=0.10; sys_platform == 'linux'"]
+mac = ["mlx-lm>=0.25; sys_platform == 'darwin'"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
