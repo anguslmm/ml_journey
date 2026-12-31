@@ -263,7 +263,7 @@ class LabelSteps(Step):
                             "goes wrong it stays wrong."),
                      Choice("every", "Every step", "Checks every step. Far more expensive, but shows recoveries and "
                             "measures how accurate the binary search is.")]),
-            Setting("max_traces", "Traces to label", "int", 0, "0 means all that qualify.", min=0, max=10_000_000),
+            Setting("max_traces", "How many traces", "int", 0, "0 means all that qualify.", min=0, max=10_000_000),
             Setting("root_rollouts", "Attempts from the start", "int", 16, "Restarts from the problem alone, to measure how "
                     "solvable it is. With 16, a problem solved 10% of the time still shows up as solvable 81% of the time.",
                     min=1, max=1024),
