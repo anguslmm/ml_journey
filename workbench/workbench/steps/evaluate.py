@@ -30,7 +30,14 @@ def _last_number(s: str) -> float | None:
         return None
 
 
+def _math(prompt: str, output: str, answer: str) -> float:
+    from ..families.reasoning import check
+
+    return float(check(output, answer, "math"))
+
+
 BUILTIN_SCORERS: dict[str, Callable[[str, str, str], float]] = {
+    "math": _math,
     "exact": lambda prompt, output, answer: float(_norm(output) == _norm(answer)),
     "contains": lambda prompt, output, answer: float(_norm(answer) in _norm(output)),
     "number": lambda prompt, output, answer: float(
@@ -87,6 +94,8 @@ class Evaluate(Step):
                     [Choice("contains", "Contains the answer", "The reply includes the reference answer somewhere."),
                      Choice("exact", "Exact match", "The reply is the reference answer, ignoring case and punctuation."),
                      Choice("number", "Same final number", "For maths: the last number in the reply matches."),
+                     Choice("math", "Same maths answer", "Compares the boxed answer as mathematics, so 1/2, 0.5 and "
+                            "\\frac{1}{2} all match. Reference solutions with a boxed answer work too."),
                      Choice("grader", "My grader", "Use the grader block connected above.")]),
             Setting("max_examples", "Examples to use", "int", 200,
                     "Larger samples give steadier scores but take longer. 0 uses them all.", min=0, max=1_000_000),

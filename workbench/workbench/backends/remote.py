@@ -25,6 +25,7 @@ from .local import CUDA_PEAKS, log_tail
 WORKER_DEPS = [
     "transformers>=4.46", "peft>=0.13", "tokenizers>=0.20", "datasets>=3.0", "safetensors>=0.4",
     "huggingface-hub>=0.26", "httpx>=0.27", "diffusers>=0.31", "pillow>=10", "accelerate>=1.0",
+    "math-verify[antlr4_13_2]>=0.7",
 ]
 
 PROBE = r"""
@@ -69,9 +70,13 @@ if ! {py} -c "import torch" 2>/dev/null; then
   echo "Installing PyTorch (first run on this machine only)..."
   {py} -m pip install -q torch
 fi
-if ! {py} -c "import transformers, peft, httpx, safetensors, tokenizers, datasets, diffusers, PIL" 2>/dev/null; then
+if ! {py} -c "import transformers, peft, httpx, safetensors, tokenizers, datasets, diffusers, PIL, math_verify" 2>/dev/null; then
   echo "Installing the worker's other packages (first run on this machine only)..."
   {py} -m pip install -q {deps}
+fi
+if command -v nvidia-smi >/dev/null 2>&1 && ! {py} -c "import vllm" 2>/dev/null; then
+  echo "Installing vLLM for fast sampling (first run on this machine only; a few minutes)..."
+  {py} -m pip install -q vllm || echo "vLLM didn't install; sampling will use transformers."
 fi
 cd code
 exec {py} -m workbench.worker --run {shlex.quote(run_id)} --server {url} --remote --cache "$DIR/cache"

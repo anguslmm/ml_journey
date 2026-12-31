@@ -27,6 +27,9 @@ class ImportHub(Step):
             Setting("subset", "Subset", "text", "", "Some datasets have named parts. Leave empty for the default.",
                     advanced=True),
             Setting("split", "Split", "text", "train", "Which part of a dataset to take.", advanced=True),
+            Setting("keep_where", "Keep only rows where", "text", "", "For datasets: a column and a value, such as "
+                    "level = Level 5. Several conditions can be joined with \"and\". Leave empty to keep every row.",
+                    advanced=True),
             Setting("max_rows", "Maximum rows", "int", 20000,
                     "Big datasets are cut to this many rows, so imports stay quick. 0 takes everything.",
                     min=0, max=100_000_000),
@@ -53,12 +56,20 @@ class ImportHub(Step):
             limit = int(s["max_rows"])
             ds = load_dataset(repo, s.get("subset") or None, split=s.get("split") or "train", streaming=bool(limit))
             rows = []
+            keep = parse_filter(s.get("keep_where") or "")
+            seen = 0
             for i, row in enumerate(ds):
-                if limit and i >= limit:
+                if limit and len(rows) >= limit:
                     break
+                seen += 1
+                if keep and not all(str(row.get(col, "")).strip() == val for col, val in keep):
+                    continue
                 rows.append(dict(row))
-                if i % 2000 == 0:
+                if len(rows) % 2000 == 0:
                     ctx.emit("progress", {"done": i, "total": limit or None, "unit": "rows"})
+            if keep and not rows:
+                raise ValueError(f"No rows matched \"{s['keep_where']}\" in the {seen:,} rows read. Check the column "
+                                 "name and value; values must match exactly.")
             from ..families import image, multimodal
 
             if image.has_images(rows) and multimodal.hub_rows_are_multimodal(rows):
@@ -276,3 +287,14 @@ class Generate(Step):
         out = ctx.new_block("report", f"Samples from {block.name}", "text",
                             {"kind": "samples", "model_id": block.id, "count": len(results)})
         (Path(out.path) / "samples.json").write_text(json.dumps(results, indent=2, ensure_ascii=False))
+
+
+def parse_filter(text: str) -> list[tuple[str, str]]:
+    """'level = Level 5 and type = Algebra' as [(column, value), ...]."""
+    out = []
+    for part in [p for p in text.split(" and ") if p.strip()]:
+        if "=" not in part:
+            raise ValueError(f"Couldn't read the condition \"{part.strip()}\". Write it as column = value.")
+        col, val = part.split("=", 1)
+        out.append((col.strip(), val.strip().strip("\"'")))
+    return out

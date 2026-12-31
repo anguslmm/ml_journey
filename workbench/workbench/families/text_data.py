@@ -20,8 +20,8 @@ ROLE_ALIASES = {
     "gpt": "assistant", "assistant": "assistant", "bot": "assistant", "model": "assistant",
     "system": "system",
 }
-PROMPT_KEYS = ("prompt", "instruction", "question", "input", "query")
-ANSWER_KEYS = ("response", "completion", "output", "answer", "target")
+PROMPT_KEYS = ("prompt", "instruction", "question", "problem", "input", "query")
+ANSWER_KEYS = ("response", "completion", "output", "answer", "target", "solution")
 
 
 class FormatError(ValueError):

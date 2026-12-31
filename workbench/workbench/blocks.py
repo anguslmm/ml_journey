@@ -21,6 +21,8 @@ BLOCK_TYPES = {
     "report": "Scores, samples and charts",
     "endpoint": "A model running behind an API",
     "sae": "Features found inside one layer of a model",
+    "activations": "A model's internal state recorded at each reasoning step",
+    "detector": "A small model that scores how risky a reasoning step is",
 }
 
 # Dataset formats, in plain English. A dataset block's attrs["format"] is one of these keys.
@@ -32,6 +34,9 @@ DATASET_FORMATS = {
     "images": "images",
     "captioned": "images with captions",
     "image_chat": "pictures with conversations",
+    "traces": "reasoning traces",
+    "steps": "reasoning traces cut into steps",
+    "labeled": "reasoning traces with labelled steps",
 }
 
 
@@ -49,6 +54,20 @@ class Block:
     def describe(self) -> str:
         """A one-line plain-English summary, used in explanations."""
         a = self.attrs
+        if self.type == "dataset" and a.get("format") in ("traces", "steps", "labeled"):
+            extra = {"traces": "", "steps": f", about {a.get('steps_median', 0):.0f} steps each",
+                     "labeled": f", {a.get('labelled', 0):,} labelled"}[a["format"]]
+            return f"{a.get('rows', 0):,} reasoning traces, {a.get('accuracy', 0):.0%} right{extra}"
+        if self.type == "activations":
+            return f"{a.get('steps', 0):,} steps from {a.get('traces', 0):,} traces, layers {', '.join(map(str, a.get('layers', [])))}"
+        if self.type == "detector":
+            r = (a.get("results") or {}).get("detector") or {}
+            au = r.get("auroc")
+            return f"{a.get('model_kind', '')} detector, AUROC {au:.2f} on held-out problems" if au is not None else "detector"
+        if self.type == "report" and a.get("kind") == "rollback_sim":
+            return f"rollback simulation on {a.get('count', 0)} traces"
+        if self.type == "report" and a.get("kind") == "pareto":
+            return f"accuracy against tokens for {a.get('count', 0)} set(s) of results"
         if self.family == "image":
             p = f"{_human(a['params'])} parameters, " if a.get("params") else ""
             if self.type == "dataset":

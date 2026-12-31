@@ -7,6 +7,7 @@ import {
 import RunView from "./RunView";
 import { EndpointView, GraderCode, ReportView } from "./Panels";
 import { FeatureBrowser } from "./Inspect";
+import { DetectorView, ParetoView, researchFacts, SimulationView, TraceBrowser } from "./Research";
 
 // ---------------- blocks ----------------
 
@@ -23,7 +24,8 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
   extra?: React.ReactNode;
 }) {
   const [uses, setUses] = useState<BlockUse[]>([]);
-  const [preview, setPreview] = useState<{ rows?: any[]; samples?: any[]; files?: string[]; images?: { file: string; caption?: string; answer?: string }[] } | null>(null);
+  const [preview, setPreview] = useState<{ rows?: any[]; samples?: any[]; files?: string[]; images?: { file: string; caption?: string; answer?: string }[];
+    traces?: any[]; results?: Record<string, any>; simulation?: any; pareto?: any } | null>(null);
   const [name, setName] = useState(block.name);
 
   useEffect(() => {
@@ -50,7 +52,10 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
       {extra}
       {["weights", "adapter"].includes(block.type) && (block.family ?? "text") === "text" && <button onClick={onInspect}>Look inside</button>}
       {block.type === "sae" && <FeatureBrowser block={block} />}
-      {block.type === "report" && <ReportView block={block} onSelectBlock={onSelectBlock} />}
+      {block.type === "report" && !block.attrs.kind?.match(/^(rollback_sim|pareto)$/) && <ReportView block={block} onSelectBlock={onSelectBlock} />}
+      {preview?.results && <DetectorView results={preview.results} />}
+      {preview?.simulation && <SimulationView sim={preview.simulation} />}
+      {preview?.pareto && <ParetoView pareto={preview.pareto} />}
       {block.type === "grader" && <GraderCode block={block} />}
       {block.type === "endpoint" && <EndpointView block={block} onMadeDataset={onMade} />}
 
@@ -67,6 +72,7 @@ export function BlockPanel({ block, inWorkspace, onAdd, onUse, onChanged, onDele
         </section>
       )}
 
+      {preview?.traces && <TraceBrowser block={block} traces={preview.traces} />}
       {preview?.rows && (
         <section>
           <h4>First rows</h4>
@@ -134,6 +140,8 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s
 function blockFacts(b: Block): [string, string][] {
   const a = b.attrs;
   const out: [string, string][] = [];
+  const research = researchFacts(b);
+  if (research) return research;
   if (b.family === "multimodal") {
     if (a.params) out.push(["Parameters", human(a.params)]);
     if (b.type === "dataset") {

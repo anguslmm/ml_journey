@@ -46,6 +46,46 @@ The same steps work across families wherever that makes sense.
   - Runs execute on this computer, on any machine you can SSH into, or on a GPU rented from RunPod in the app.
   - Rented machines have a price cap and are returned when the run ends.
 
+## Research: catching reasoning mistakes as they happen
+
+Eight steps for studying whether a model's internal state reveals a bad reasoning step, and whether
+rolling that step back helps more than spending the same tokens another way.
+
+| Step | What it does | Makes |
+|---|---|---|
+| Solve problems | Several attempts per problem, each checked against the reference answer | traces |
+| Split into steps | Cuts each attempt's thinking into steps, and compares ways of cutting | traces in steps |
+| Label steps | Restarts from chosen steps many times to measure the chance of success there; finds the step where a solvable problem became hopeless; sorts each trace into a kind (derailed, can't solve, late slip, ...) | labelled traces |
+| Record activations | Reads the model's internal state at the end of every step, plus how confident it was writing it | activations |
+| Train detector | Trains a probe on those, and always trains confidence-only and position-only baselines on the same split | detector |
+| Simulate rollback | Uses restarts already measured to estimate what rolling back would gain, against random and position triggers at the same rate. This is the go/no-go check before spending GPU time | report |
+| Solve with rollback | Generates a step at a time; when the trigger fires, erases the step from the model's memory and retries (plain, avoiding the same opening, or pushing away from it). Counts every token, erased ones too | traces |
+| Accuracy vs tokens | Plots accuracy against tokens for any results, with majority voting over several attempts as the cost-matched baseline | report |
+
+A pilot: Import `EleutherAI/hendrycks_math` (subset `algebra`, split `test`, Keep only rows where
+`level = Level 5`), import a thinking model such as `Qwen/Qwen3-4B`, then Solve problems → Split into steps →
+Label steps → Record activations → Train detector → Simulate rollback. On a GPU backend with vLLM
+installed (`uv sync --extra gpu`, or automatic on RunPod), sampling is many times faster.
+
+### Words used
+
+- **Trace**: one attempt at a problem, including the thinking before the answer.
+- **Step**: a piece of a trace's thinking, usually a paragraph or a few.
+- **Rollout / restart**: carrying on from a point in a trace with fresh random sampling, to see whether it still
+  reaches the right answer. Many restarts from the same point estimate the **chance of success** there.
+- **Activations**: the model's internal vectors after a layer, at one token. A model "thinks" in these.
+- **Probe / detector**: a small model (here a weighted sum, or a tiny network) that reads activations and
+  outputs a risk score.
+- **KV cache**: the model's memory of the text so far, so it doesn't reread everything for each new token.
+  **Rollback** removes the last step from it, as if that step was never written.
+- **AUROC**: the chance that a random risky step scores higher than a random fine one. 0.5 is guessing, 1 is perfect.
+- **Baseline**: a simple method a fancy one has to beat. Here: trace position, model confidence, random triggers,
+  and majority voting.
+- **Majority vote**: several independent attempts; the most common answer wins. The cost-matched rival
+  for any method that spends extra tokens.
+- **Calibration error**: how far risk scores are from the real rates (a score of 0.3 should be right 30% of the time).
+- **Held-out problems**: problems kept out of training, so scores measure what carries over to new problems.
+
 ## Run it
 
 Needs [uv](https://docs.astral.sh/uv/) and Node 20 or newer.

@@ -34,7 +34,7 @@ from . import endpoints as eplog
 from .blocks import BLOCK_TYPES, DATASET_FORMATS, Block
 from .endpoints import Endpoints
 from .families import text
-from .families.text_data import FormatError, preview, read_upload, write_dataset
+from .families.text_data import FormatError, load_rows, preview, read_upload, write_dataset
 from .steps import STEPS
 from .store import Store
 
@@ -322,8 +322,16 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
             from .families import multimodal
 
             return multimodal.preview(block)
+        if block.type == "dataset" and block.attrs.get("format") in ("traces", "steps", "labeled"):
+            from .families.reasoning import trace_list
+
+            return {"traces": trace_list(load_rows(folder))}
         if block.type == "dataset":
             return {"rows": preview(folder, n)}
+        if block.type == "report" and block.attrs.get("kind") in ("rollback_sim", "pareto"):
+            return {k: block.attrs[k] for k in ("simulation", "pareto") if k in block.attrs}
+        if block.type == "detector":
+            return {"results": block.attrs.get("results", {})}
         if block.type == "report" and (folder / "samples.json").exists():
             return {"samples": json.loads((folder / "samples.json").read_text())}
         if block.type == "report" and (folder / "metrics.json").exists():
@@ -336,6 +344,17 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
             return {"features": [{**f, "examples": f["examples"][:1]} for f in feats]}
         files = sorted(p.name for p in Path(block.path).iterdir()) if block.path else []
         return {"files": files}
+
+    @app.get("/api/blocks/{block_id}/trace/{index}")
+    def block_trace(block_id: str, index: int):
+        """One reasoning trace in full, cut into its steps, with any labels."""
+        from .families.reasoning import trace_view
+
+        block = block_or_404(block_id)
+        rows = load_rows(Path(block.path))
+        if not 0 <= index < len(rows):
+            raise HTTPException(404, "No such trace.")
+        return trace_view(rows[index])
 
     @app.get("/api/blocks/{block_id}/uses")
     def block_uses(block_id: str):

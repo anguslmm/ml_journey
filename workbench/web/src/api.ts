@@ -178,6 +178,8 @@ const LABELS: Record<string, string> = {
   grader: "Grader",
   report: "Report",
   endpoint: "Endpoint",
+  activations: "Activations",
+  detector: "Detector",
 };
 // Any type without a label still reads sensibly, so a new block type never breaks the app.
 export const TYPE_LABEL: Record<string, string> = new Proxy(LABELS, {

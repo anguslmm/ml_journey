@@ -274,3 +274,24 @@ table.small { font-size: 11px; }
 .said-picture { display: block; max-width: 160px; max-height: 120px; border-radius: 8px; border: 1px solid var(--line); margin-bottom: 6px; object-fit: contain; }
 .row.attach { align-items: center; }
 .row.attach .said-picture { margin: 0; max-height: 56px; }
+
+/* reasoning research */
+.gnode.block.activations { border-left-color: var(--t-architecture); }
+.gnode.block.detector { border-left-color: var(--t-adapter); }
+.trace-list { display: flex; flex-direction: column; gap: 4px; max-height: 320px; margin: 6px 0; }
+.trace-item { flex-shrink: 0; height: auto; min-height: 0; white-space: normal; padding: 6px 8px; line-height: 1.35; display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; font-size: 12px; }
+.trace-item.on { border-color: var(--accent, var(--cat-1)); }
+.trace-item .ok { color: var(--good, #0a7d33); font-weight: 600; }
+.trace-item .bad, .step .bad { color: var(--bad, #c0392b); font-weight: 600; }
+.trace { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.step { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+.step.first-bad { border-color: var(--bad, #c0392b); background: var(--bad-bg); }
+.step-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.step-text { white-space: pre-wrap; font-size: 12px; margin-top: 4px; max-height: 240px; overflow-y: auto; }
+.pbar { position: relative; display: inline-block; width: 110px; height: 14px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.pbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--cat-3); border-radius: 4px; }
+.pbar span { position: relative; font-size: 10px; padding-left: 4px; color: var(--ink); }
+.readout { font-size: 12px; color: var(--soft); margin-top: 4px; }
+.chart-head:has(.legend) { flex-wrap: wrap; gap: 4px 12px; align-items: flex-start; }
+.chart-head .legend { flex-wrap: wrap; gap: 4px 12px; flex: 1 1 100%; }
+.chart-head .legend span { white-space: nowrap; }
