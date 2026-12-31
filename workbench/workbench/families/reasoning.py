@@ -255,8 +255,9 @@ class Sampler:
 
         jobs = [(i, p) for i, p in enumerate(prompts) for _ in range(n)]
         results: list[list[Sample]] = [[] for _ in prompts]
-        eos = set(filter(lambda x: x is not None, [self.tok.eos_token_id, getattr(self.model.generation_config, "eos_token_id", None)]))
-        eos = {e for x in eos for e in (x if isinstance(x, list) else [x])}
+        eos: set[int] = set()
+        for x in (self.tok.eos_token_id, getattr(self.model.generation_config, "eos_token_id", None)):
+            eos.update(x if isinstance(x, (list, tuple)) else [] if x is None else [x])
         for b in range(0, len(jobs), batch_size):
             if should_stop and should_stop():
                 from ..steps.base import StopRequested
