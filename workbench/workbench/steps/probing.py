@@ -62,7 +62,7 @@ class RecordActivations(Step):
         issues = []
         if t.attrs.get("format") not in ("steps", "labeled"):
             issues.append(Issue("error", f"{t.name} hasn't been cut into steps. Run Split into steps first.", "traces"))
-        elif t.attrs.get("model_id") and t.attrs["model_id"] != m.id:
+        elif t.attrs.get("model_id") and t.attrs["model_id"] != m.id and t.attrs.get("model_name") != m.name:
             issues.append(Issue("warning", f"These traces were written by {t.attrs.get('model_name')}. Reading {m.name}'s "
                                 "insides on another model's writing is a different experiment.", "model"))
         n = int(t.attrs.get("rows") or 0)
@@ -319,7 +319,7 @@ class SolveWithRollback(Step):
         d = inputs.get("detector")
         if settings["trigger"] == "detector" and d is None:
             issues.append(Issue("error", "Connect a detector, or choose a random or position trigger.", "detector"))
-        if d is not None and d.attrs.get("model_id") and d.attrs["model_id"] != inputs["model"].id:
+        if d is not None and d.attrs.get("model_id") and d.attrs["model_id"] != inputs["model"].id and d.attrs.get("model_name") != inputs["model"].name:
             issues.append(Issue("warning", f"{d.name} was trained on {d.attrs.get('model_name')}'s activations.", "detector"))
         if d is not None and settings["trigger"] == "detector" and d.attrs.get("features") in ("logits", "length"):
             pass

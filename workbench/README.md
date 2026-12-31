@@ -107,6 +107,13 @@ On a Mac with Apple silicon, training runs on the GPU through PyTorch's MPS back
 
 To work on the web app with live reload, run the server as above, then run `npm run dev` in `web/`.
 
+### On Google Colab
+
+`colab/Workbench_on_Colab.ipynb` runs the whole workbench on a Colab GPU: open it in Colab (File → Upload notebook),
+follow the first cell, run the cells in order, and click **Open the workbench**. The library lives in
+`My Drive/workbench` between sessions. To move a block between machines, **Download** it on one and **Upload data**
+the zip on the other: the block comes back as it was, with its kind, labels and settings.
+
 ## Tests
 
 ```bash

@@ -286,7 +286,7 @@ class LabelSteps(Step):
         issues = engine_issue(settings, backend)
         if t.attrs.get("format") not in ("steps", "labeled"):
             issues.append(Issue("error", f"{t.name} hasn't been cut into steps. Run Split into steps first.", "traces"))
-        elif t.attrs.get("model_id") and t.attrs["model_id"] != m.id:
+        elif t.attrs.get("model_id") and t.attrs["model_id"] != m.id and t.attrs.get("model_name") != m.name:
             issues.append(Issue("warning", f"These traces were written by {t.attrs.get('model_name')}, not {m.name}. Labels "
                                 "only mean something for the model that wrote them.", "model"))
         if settings["viable"] <= settings["doomed"]:

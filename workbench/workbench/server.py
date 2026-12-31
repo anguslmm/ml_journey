@@ -38,6 +38,7 @@ from .families.text_data import FormatError, load_rows, preview, read_upload, wr
 from .steps import STEPS
 from .store import Store
 
+BLOCK_MANIFEST = "workbench-block.json"
 WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 PACKAGE_DIR = Path(__file__).resolve().parent
 BACKEND_KINDS = {"ssh": SSHBackend, "runpod": RunPodBackend}
@@ -382,6 +383,9 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
             for f in sorted(folder.rglob("*")):
                 if f.is_file() and ".cache" not in f.parts:
                     z.write(f, f.relative_to(folder))
+            # Lets Upload rebuild this exact block on another workbench.
+            z.writestr(BLOCK_MANIFEST, json.dumps({"type": block.type, "name": block.name, "family": block.family,
+                                                   "attrs": block.attrs, "source": block.source}))
         buf.seek(0)
         safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in block.name)
         return StreamingResponse(buf, media_type="application/zip",
@@ -392,6 +396,13 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         data = await file.read()
         from .families import image
 
+        if data[:2] == b"PK":
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    if BLOCK_MANIFEST in z.namelist():
+                        return restore_block(z, name)
+            except zipfile.BadZipFile:
+                pass
         try:
             pictures = image.is_image_zip(file.filename or "", data)
         except Exception as e:
@@ -426,6 +437,27 @@ def create_app(home: Path | None = None, server_url: str | None = None, backends
         block = store.add_block("dataset", name or Path(file.filename or "data").stem, "text", attrs,
                                 {"kind": "upload", "filename": file.filename}, block_id=block_id)
         return block.to_dict()
+
+    def restore_block(z: zipfile.ZipFile, name: str) -> dict:
+        """A block downloaded from a workbench, with its type, settings and files as they were."""
+        meta = json.loads(z.read(BLOCK_MANIFEST))
+        block_id, path = store.new_block_dir()
+        root = path.resolve()
+        try:
+            for info in z.infolist():
+                if info.is_dir() or info.filename == BLOCK_MANIFEST:
+                    continue
+                dest = (path / info.filename).resolve()
+                if root not in dest.parents:
+                    raise HTTPException(400, "That zip has files outside its own folder.")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(z.read(info))
+        except Exception:
+            shutil.rmtree(path, ignore_errors=True)
+            raise
+        source = {**(meta.get("source") or {}), "uploaded": True}
+        return store.add_block(meta["type"], name or meta["name"], meta.get("family"), meta.get("attrs") or {},
+                               source, block_id=block_id).to_dict()
 
     @app.post("/api/blocks/grader")
     def new_grader(body: GraderBody):

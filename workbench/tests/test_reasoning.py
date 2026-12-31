@@ -116,3 +116,13 @@ def test_rollback_leaves_no_trace():
         fresh2 = m(input_ids=torch.cat([keep, nxt], 1)).logits[0, -1]
     assert torch.allclose(fresh, again, atol=1e-4)
     assert torch.allclose(step2, fresh2, atol=1e-4)
+
+
+def test_download_then_upload_restores_the_block(server):
+    lines = "\n".join(json.dumps({"problem": f"{i}+1?", "answer": str(i + 1)}) for i in range(3))
+    b = server.post("/api/blocks/upload", files={"file": ("p.jsonl", lines.encode())}).json()
+    z = server.get(f"/api/blocks/{b['id']}/download").content
+    back = server.post("/api/blocks/upload", files={"file": ("p.zip", z)}).json()
+    assert back["id"] != b["id"] and back["type"] == "dataset" and back["name"] == b["name"]
+    assert back["attrs"] == b["attrs"] and back["source"].get("uploaded")
+    assert server.get(f"/api/blocks/{back['id']}/preview").json()["rows"]
